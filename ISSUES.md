@@ -94,3 +94,22 @@ menu readiness live; relay offline)._
 - Expected: all 16 fields, or an explicit truncation marker (the <=512 B rule is documented; the cut is invisible in the row).
 - Workaround: read the matrix through `call` + `ToString("R")`; trace used only for frame alignment.
 - Severity: low (rough edge).
+
+---
+
+## 2026-10-12 — geoscape entered after `end-mission {lobby:true}` runs at ~1/4 of its normal frame rate (TFTV active)
+
+- **Attempted:** one process on `D:\PP-Instance2` (TFTV + Renderforge active, D3D12, 2560x1440, vsync off, uncapped):
+  `plan start-mission.json {"scene":"ALN_PLT_Nest_48x48_A","seed":12345}` → `plan end-mission.json {"outcome":"win","lobby":true}`
+  → `plan start-campaign.json {"difficultyIndex":1}`, then fps from `Time.frameCount` / `realtimeSinceStartup` over 3 x 10 s.
+- **Happened:** geoscape at 76-83 fps, CPU-bound (GPU 3D 12-24 %), with the Renderforge pipeline live AND idle; same on
+  Renderforge 1.6.4 and HEAD. `end-mission` logs a burst of 11931-12325 `NullReferenceException` in
+  `TFTV.TFTVUI.Tactical.SecondaryObjectivesTactical+UIHider+<FadeInGraphic>` within ~160 frames (the client reports
+  "mod exception logged while waiting" / `DEAD RUN`), none afterwards.
+- **Expected:** the same geoscape as `start-campaign` straight from the menu: 330-400 fps in the same session, same build.
+- **Evidence:** session scratchpad `perf\run27-head-12-attr.log`, `run28-b164-12-attr.log` (76-83 fps) vs
+  `run2-head-12.log`, `run3-b164-12.log` (350-400 fps); `perf\Player-run1-head-12.log` (the NRE burst).
+  Not proven: what keeps burning CPU after the forced mission end (TFTV state surviving `FinishLevel` is the suspect).
+- **Severity:** medium — silently invalidates any frame-rate or timing measurement taken on a geoscape reached this
+  way (it sent a Renderforge session hunting a non-existent 4x regression). Workaround: measure the geoscape first
+  (`start-campaign` from the menu), then `start-mission` from the live geoscape (0 exceptions that way).
