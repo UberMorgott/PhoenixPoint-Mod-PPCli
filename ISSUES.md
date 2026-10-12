@@ -80,3 +80,17 @@ menu readiness live; relay offline)._
 - **diag (~14:20, same build):** `{"press":{"label":"Reset view"},"diag":true}` and `{"press":{"label":"Reset view","diag":true}}` both reply only `{"ok":false,"code":"notfired","error":"armed, but the control was not drawn again within 30 frames","fired":false}` - no diag payload at all; `"waitFrames":60` -> same, 60 frames.
 - **Severity:** low.
 <!-- Append new entries above this line. Keep them evidence-backed. -->
+## `console quit` does not end a D3D12 game process (2026-10-12, Renderforge session)
+
+- Attempted: `ppcli.ps1 -PPRoot D:\PP-Instance3 connect console '{"command":"quit"}'` on a game launched with `-force-d3d12` (Renderforge 1.6.4+ active, geoscape).
+- Happened: process still alive after 60 s; had to `Stop-Process` the Instance3 PIDs.
+- Expected: process exits, as on D3D11.
+- Evidence: one real run on Instance3, reported by the test agent; not re-run, not checked whether Renderforge's D3D12 path blocks the exit.
+- Severity: low (workaround = kill own PID).
+
+## trace: struct args silently clipped (Matrix4x4 shows 8 of 16 fields), no truncation marker
+- Attempted (2026-10-12, D:\PP-Instance3): `trace {"start":{"type":"Renderforge.DlssDriver","assembly":"Renderforge","method":"Row","args":true,"force":true}}` to read the Matrix4x4 passed each frame.
+- Happened: row `a[1]` = `{"type":"Matrix4x4","m00","m10","m20","m30","m01","m11","m21","m31"}` - m02..m33 absent, no `clipped`/`truncated` flag.
+- Expected: all 16 fields, or an explicit truncation marker (the <=512 B rule is documented; the cut is invisible in the row).
+- Workaround: read the matrix through `call` + `ToString("R")`; trace used only for frame alignment.
+- Severity: low (rough edge).
