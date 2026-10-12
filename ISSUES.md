@@ -113,3 +113,18 @@ menu readiness live; relay offline)._
 - **Severity:** medium — silently invalidates any frame-rate or timing measurement taken on a geoscape reached this
   way (it sent a Renderforge session hunting a non-existent 4x regression). Workaround: measure the geoscape first
   (`start-campaign` from the menu), then `start-mission` from the live geoscape (0 exceptions that way).
+  **2026-10-12 addendum (Renderforge session, real runs):** the same route with Renderforge NOT activated (TFTV + PPBridge
+  only, D3D11, `targetFrameRate=-1` set through `call`): menu 1238 fps fresh -> 135 fps after `end-mission {"lobby":true}`,
+  geoscape 378 fresh -> 115 after. So it is not the upscaler mod; the process stays CPU-bound from the forced mission end on.
+  Evidence: session scratchpad `overlay2\route-control.txt`.
+
+### `launch-scavenge.json {"siteIndex":0}` fails on a fresh `start-campaign` geoscape (2026-10-12)
+- **Attempted:** `plan start-campaign.json {"difficultyIndex":1}` on `D:\PP-Instance2` (TFTV active), ~40 s later
+  `plan .\plans\launch-scavenge.json '{"siteIndex":0}'` to reach a tactical mission the way a campaign does.
+- **Happened:** `ok:false code:"step"`: step `sites` (call) threw `NullReferenceException` at
+  `PhoenixPoint.Geoscape.Levels.GeoMap.GetConnectedSitesOfType_Land(GeoSite site, GeoSiteType type, Boolean activeOnly)`.
+  The game stayed on the geoscape and kept answering.
+- **Expected:** a scavenging site resolved and the mission launched, or a refusal that says what the plan needs
+  (a vehicle at a site? a selected vehicle?).
+- **Evidence:** the reply above, one run; not retried with other arguments.
+- **Severity:** low - no campaign-shaped mission launch for tests; `start-mission` works.
