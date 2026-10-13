@@ -128,3 +128,14 @@ menu readiness live; relay offline)._
   (a vehicle at a site? a selected vehicle?).
 - **Evidence:** the reply above, one run; not retried with other arguments.
 - **Severity:** low - no campaign-shaped mission launch for tests; `start-mission` works.
+
+---
+
+## 2026-10-13 — `{"$enum":…}` argument does not bind `Screen.SetResolution(int,int,FullScreenMode)` (Renderforge RC run, Instance2, PPBridge 0.4.0)
+
+- Attempted: `connect call '{"op":"invoke","type":"UnityEngine.Screen","member":"SetResolution","args":[1920,1080,{"$enum":"UnityEngine.FullScreenMode","value":"Windowed"}]}'`
+- Happened: `ok:false code:"overload"` — `nothing binds for 'SetResolution': static Void SetResolution(Int32 width, Int32 height, FullScreenMode fullscreenMode, Int32 preferredRefreshRate) takes 4 args, 3 given; …` (exit 1).
+- Expected: the 3-arg enum overload binds (the same line worked on 2026-10-12 in `regress-sr\switch9.ps1`).
+- Works: the plain string — `"args":[1920,1080,"Windowed"]` binds the 3-arg overload and the resolution changes.
+- Evidence: `…\scratchpad\rc\E-geo.txt` section "resize with FG on" (refusal), `rc\E-d11.txt` / `rc\E-resize12.txt` (`args "Windowed"` accepted).
+- Severity: low (workaround = string); the refusal text does not say the enum envelope was the argument that failed.
