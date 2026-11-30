@@ -134,10 +134,16 @@ namespace Morgott.PPBridge
                 if (!Directory.Exists(dir)) return;
                 foreach (string f in Directory.GetFiles(dir, "*.json"))
                 {
-                    string reason;
-                    if (!Wire.IsStale(File.ReadAllText(f), Wire.PidAlive, out reason)) continue;
-                    File.Delete(f);
-                    say("PPCLI: removed stale endpoint " + Path.GetFileName(f) + " (" + reason + ")");
+                    try
+                    {
+                        int filePid;
+                        if (Wire.TryFilePid(f, out filePid) && Wire.PidAlive(filePid)) continue;
+                        string reason;
+                        if (!Wire.IsStale(File.ReadAllText(f), Wire.PidAlive, out reason)) continue;
+                        File.Delete(f);
+                        say("PPCLI: removed stale endpoint " + Path.GetFileName(f) + " (" + reason + ")");
+                    }
+                    catch (Exception ex) { say("PPCLI: endpoint sweep skipped " + Path.GetFileName(f) + ": " + ex.Message); }
                 }
             }
             catch (Exception ex) { say("PPCLI: endpoint sweep failed: " + ex.Message); }

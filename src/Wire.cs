@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Globalization;
 using System.IO;
 using System.Text;
 
@@ -131,6 +132,68 @@ namespace Morgott.PPBridge
             try { using (Process.GetProcessById(pid)) return true; }
             catch (ArgumentException) { return false; }
             catch (InvalidOperationException) { return false; }
+        }
+
+        /// <summary>
+        /// Resolves the Phoenix Point install root from the running process first, then Unity's
+        /// dataPath, and only falls back to <paramref name="modDir"/> when it is a local
+        /// &lt;install&gt;\Mods\&lt;mod&gt; folder (never a Steam Workshop content directory).
+        /// </summary>
+        internal static string ResolveInstallRoot(string exePath, string dataPath, string modDir)
+        {
+            if (!string.IsNullOrWhiteSpace(exePath))
+            {
+                try
+                {
+                    string dir = Path.GetDirectoryName(Path.GetFullPath(exePath.Trim()));
+                    if (!string.IsNullOrEmpty(dir)) return dir;
+                }
+                catch (Exception) { }
+            }
+            if (!string.IsNullOrWhiteSpace(dataPath))
+            {
+                try
+                {
+                    // Trim trailing slashes before GetParent: Unity returns forward slashes and
+                    // Directory.GetParent keeps the leaf folder when a trailing separator remains.
+                    string clean = dataPath.Trim().TrimEnd('\\', '/');
+                    if (clean.Length > 0)
+                    {
+                        DirectoryInfo parent = Directory.GetParent(Path.GetFullPath(clean));
+                        if (parent != null) return parent.FullName;
+                    }
+                }
+                catch (Exception) { }
+            }
+            if (!string.IsNullOrWhiteSpace(modDir))
+            {
+                try
+                {
+                    string clean = modDir.Trim().TrimEnd('\\', '/');
+                    if (clean.Length > 0)
+                    {
+                        DirectoryInfo mods = Directory.GetParent(Path.GetFullPath(clean));
+                        if (mods != null && mods.Parent != null &&
+                            string.Equals(mods.Name, "Mods", StringComparison.OrdinalIgnoreCase))
+                            return mods.Parent.FullName;
+                    }
+                }
+                catch (Exception) { }
+            }
+            return null;
+        }
+
+        /// <summary>Parses a positive PID from an endpoint filename like <c>12345.json</c>.</summary>
+        internal static bool TryFilePid(string path, out int pid)
+        {
+            pid = 0;
+            if (string.IsNullOrEmpty(path)) return false;
+            try
+            {
+                string name = Path.GetFileNameWithoutExtension(path);
+                return int.TryParse(name, NumberStyles.None, CultureInfo.InvariantCulture, out pid) && pid > 0;
+            }
+            catch (ArgumentException) { return false; }
         }
     }
 }

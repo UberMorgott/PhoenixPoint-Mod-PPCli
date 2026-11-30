@@ -238,6 +238,135 @@ try { $planErr = [string]::Join('', @($planOut)) | ConvertFrom-Json } catch { }
 Assert-Value 'a plan with a nested act use on the played install is refused' `
     ($(if ($planErr.error -like '*-AllowMutate*') { 'refused' } else { "wrong:$planOut" })) 'refused'
 
+# ENDPOINT DISCOVERY & SWEEP (Find-PPEndpoint). Sweep ONLY dead or non-game PIDs; never delete a
+# live PhoenixPointWin64 endpoint file on mismatch, corrupt JSON, or unreadable Path; never leak token.
+$epCases = Join-Path $scratch 'endpoints'
+$epExeA = Join-Path $installA 'PhoenixPointWin64.exe'
+$mockProcs = @{
+    4101 = [pscustomobject]@{ Id = 4101; Name = 'PhoenixPointWin64'; Path = $epExeA; StartTime = (Get-Date).AddMinutes(-1) }
+    4102 = [pscustomobject]@{ Id = 4102; Name = 'PhoenixPointWin64'; Path = $epExeA; StartTime = (Get-Date).AddMinutes(-1) }
+    4103 = [pscustomobject]@{ Id = 4103; Name = 'PhoenixPointWin64'; Path = $null;   StartTime = (Get-Date).AddMinutes(-1) }
+    4105 = [pscustomobject]@{ Id = 4105; Name = 'notepad';           Path = 'C:\Windows\notepad.exe'; StartTime = (Get-Date).AddMinutes(-1) }
+    4106 = [pscustomobject]@{ Id = 4106; Name = 'PhoenixPointWin64'; Path = $epExeA; StartTime = (Get-Date).AddMinutes(-1) }
+    4107 = [pscustomobject]@{ Id = 4107; Name = 'PhoenixPointWin64'; Path = $epExeA; StartTime = (Get-Date).AddMinutes(-1) }
+    4108 = [pscustomobject]@{ Id = 4108; Name = 'PhoenixPointWin64'; Path = $epExeA; StartTime = (Get-Date).AddMinutes(-1) }
+    4109 = [pscustomobject]@{ Id = 4109; Name = 'PhoenixPointWin64'; Path = $epExeA; StartTime = (Get-Date) }
+    4110 = [pscustomobject]@{ Id = 4110; Name = 'PhoenixPointWin64'; Path = $epExeA; StartTime = (Get-Date).AddMinutes(-5) }
+}
+$getProc = { param([int]$Id) $mockProcs[$Id] }
+
+# 1. Live game with mismatched Workshop install path -> kept, clear refusal, token never leaked.
+$epDir1 = Join-Path $epCases 'mismatch'
+New-Item -ItemType Directory -Force -Path $epDir1 | Out-Null
+$epFile1 = Join-Path $epDir1 '4101.json'
+Set-Content -LiteralPath $epFile1 -Encoding utf8NoBOM -Value (@{
+    pipe = 'ppcli-4101'; pid = 4101; install = 'C:\Steam\steamapps\workshop\content'
+    protocol = 'ppcli/1'; build = '01234567'; token = 'SECRET_TOKEN_NEVER_LEAK'
+} | ConvertTo-Json -Compress)
+$mismatchErr = ''
+try { Find-PPEndpoint -PPRoot $installA -EndpointDir $epDir1 -GetProcess $getProc | Out-Null }
+catch { $mismatchErr = $_.Exception.Message }
+Assert-Value 'mismatched live game endpoint file survives' ([bool](Test-Path -LiteralPath $epFile1)) 'True'
+Assert-Value 'mismatched live endpoint refusal names mismatch and update/restart' `
+    ($(if ($mismatchErr -like '*does not match*' -and $mismatchErr -like '*update PPBridge and restart*') { 'named' } else { "wrong:$mismatchErr" })) 'named'
+Assert-Value 'mismatched live endpoint refusal does not leak token' ([bool]($mismatchErr -like '*SECRET_TOKEN_NEVER_LEAK*')) 'False'
+
+# 2. Live game with corrupt/unreadable JSON -> kept, never swept.
+$epDir2 = Join-Path $epCases 'corrupt'
+New-Item -ItemType Directory -Force -Path $epDir2 | Out-Null
+$epFile2 = Join-Path $epDir2 '4102.json'
+Set-Content -LiteralPath $epFile2 -Encoding utf8NoBOM -Value '{not valid json'
+Assert-Refusal 'corrupt JSON for live game refuses and reports kept file' 'unreadable or corrupt JSON' `
+    { Find-PPEndpoint -PPRoot $installA -EndpointDir $epDir2 -GetProcess $getProc }
+Assert-Value 'corrupt JSON endpoint file for live game survives' ([bool](Test-Path -LiteralPath $epFile2)) 'True'
+
+# 3. Live game with unreadable process Path -> kept, not selected.
+$epDir3 = Join-Path $epCases 'nopath'
+New-Item -ItemType Directory -Force -Path $epDir3 | Out-Null
+$epFile3 = Join-Path $epDir3 '4103.json'
+Set-Content -LiteralPath $epFile3 -Encoding utf8NoBOM -Value (@{
+    pipe = 'ppcli-4103'; pid = 4103; install = $installA; protocol = 'ppcli/1'; build = '01234567'; token = 'tok3'
+} | ConvertTo-Json -Compress)
+Assert-Refusal 'live game with unreadable Path is not selected' 'could not read process Path' `
+    { Find-PPEndpoint -PPRoot $installA -EndpointDir $epDir3 -GetProcess $getProc }
+Assert-Value 'endpoint file with unreadable process Path survives' ([bool](Test-Path -LiteralPath $epFile3)) 'True'
+
+# 4. Dead PID and non-game PID (notepad) -> both swept; refusal names Steam Workshop arm path.
+$epDir4 = Join-Path $epCases 'stale'
+New-Item -ItemType Directory -Force -Path $epDir4 | Out-Null
+$epFileDead = Join-Path $epDir4 '4104.json'
+$epFileNotepad = Join-Path $epDir4 '4105.json'
+Set-Content -LiteralPath $epFileDead -Encoding utf8NoBOM -Value '{"pipe":"dead","pid":4104,"install":"C:\\Gone","token":"t"}'
+Set-Content -LiteralPath $epFileNotepad -Encoding utf8NoBOM -Value '{"pipe":"pad","pid":4105,"install":"C:\\Gone","token":"t"}'
+Assert-Refusal 'no live endpoint refuses and names Workshop arm path' '3814071565\ppcli-enabled' `
+    { Find-PPEndpoint -PPRoot $installA -EndpointDir $epDir4 -GetProcess $getProc }
+Assert-Value 'dead PID endpoint file is swept' ([bool](Test-Path -LiteralPath $epFileDead)) 'False'
+Assert-Value 'non-game PID endpoint file is swept' ([bool](Test-Path -LiteralPath $epFileNotepad)) 'False'
+
+# 5. Matching live PhoenixPointWin64 with trailing-slash and case-diff path -> selected cleanly.
+$epDir5 = Join-Path $epCases 'match'
+New-Item -ItemType Directory -Force -Path $epDir5 | Out-Null
+$epFile5 = Join-Path $epDir5 '4106.json'
+Set-Content -LiteralPath $epFile5 -Encoding utf8NoBOM -Value (@{
+    pipe = 'ppcli-4106'; pid = 4106; install = ($installA.ToUpper() + '\'); protocol = 'ppcli/1'; build = '01234567'; token = 'tok6'
+} | ConvertTo-Json -Compress)
+$foundEp = Find-PPEndpoint -PPRoot ($installA.ToLower() + '/') -EndpointDir $epDir5 -GetProcess $getProc
+Assert-Value 'matching live endpoint with trailing-slash and case-diff path is selected' $foundEp.pipe 'ppcli-4106'
+
+# 6. Corrupt install containing \u0000 and missing pipe/token do not block a healthy endpoint in the same dir.
+$epDir6 = Join-Path $epCases 'corrupt-alongside-healthy'
+New-Item -ItemType Directory -Force -Path $epDir6 | Out-Null
+$epFile6Nul = Join-Path $epDir6 '4107.json'
+$epFile6Missing = Join-Path $epDir6 '4108.json'
+$epFile6Good = Join-Path $epDir6 '4106.json'
+Set-Content -LiteralPath $epFile6Nul -Encoding utf8NoBOM -Value '{"pipe":"ppcli-4107","pid":4107,"install":"C:\\Bad\u0000Path","protocol":"ppcli/1","build":"01234567","token":"tok7"}'
+Set-Content -LiteralPath $epFile6Missing -Encoding utf8NoBOM -Value (@{
+    pid = 4108; install = $installA; protocol = 'ppcli/1'; build = '01234567'
+} | ConvertTo-Json -Compress)
+Set-Content -LiteralPath $epFile6Good -Encoding utf8NoBOM -Value (@{
+    pipe = 'ppcli-4106'; pid = 4106; install = $installA; protocol = 'ppcli/1'; build = '01234567'; token = 'tok6'
+} | ConvertTo-Json -Compress)
+$foundEp6 = Find-PPEndpoint -PPRoot $installA -EndpointDir $epDir6 -GetProcess $getProc
+Assert-Value 'corrupt NUL install and missing pipe/token do not block healthy endpoint' $foundEp6.pipe 'ppcli-4106'
+Assert-Value 'NUL-install live endpoint file survives' ([bool](Test-Path -LiteralPath $epFile6Nul)) 'True'
+Assert-Value 'missing-pipe/token live endpoint file survives' ([bool](Test-Path -LiteralPath $epFile6Missing)) 'True'
+
+# 7. Recycled PID: endpoint LastWriteTimeUtc predating process StartTime is skipped in favor of a valid endpoint.
+$epDir7 = Join-Path $epCases 'recycled-pid'
+New-Item -ItemType Directory -Force -Path $epDir7 | Out-Null
+$epFile7Old = Join-Path $epDir7 '4109.json'
+$epFile7Valid = Join-Path $epDir7 '4110.json'
+Set-Content -LiteralPath $epFile7Old -Encoding utf8NoBOM -Value (@{
+    pipe = 'ppcli-4109-old'; pid = 4109; install = $installA; protocol = 'ppcli/1'; build = '01234567'; token = 'tok9'
+} | ConvertTo-Json -Compress)
+[IO.File]::SetLastWriteTimeUtc($epFile7Old, (Get-Date).ToUniversalTime().AddMinutes(-10))
+Set-Content -LiteralPath $epFile7Valid -Encoding utf8NoBOM -Value (@{
+    pipe = 'ppcli-4110-valid'; pid = 4110; install = $installA; protocol = 'ppcli/1'; build = '01234567'; token = 'tok10'
+} | ConvertTo-Json -Compress)
+$foundEp7 = Find-PPEndpoint -PPRoot $installA -EndpointDir $epDir7 -GetProcess $getProc
+Assert-Value 'endpoint predating process StartTime is skipped in favor of valid endpoint' $foundEp7.pipe 'ppcli-4110-valid'
+Assert-Value 'predating endpoint for live game is not swept' ([bool](Test-Path -LiteralPath $epFile7Old)) 'True'
+
+$epDir7Solo = Join-Path $epCases 'recycled-pid-solo'
+New-Item -ItemType Directory -Force -Path $epDir7Solo | Out-Null
+$epFile7Solo = Join-Path $epDir7Solo '4109.json'
+Set-Content -LiteralPath $epFile7Solo -Encoding utf8NoBOM -Value (@{
+    pipe = 'ppcli-4109-old'; pid = 4109; install = $installA; protocol = 'ppcli/1'; build = '01234567'; token = 'tok9'
+} | ConvertTo-Json -Compress)
+[IO.File]::SetLastWriteTimeUtc($epFile7Solo, (Get-Date).ToUniversalTime().AddMinutes(-10))
+Assert-Refusal 'solo predating endpoint refuses with timestamp reason' 'endpoint predates process start' `
+    { Find-PPEndpoint -PPRoot $installA -EndpointDir $epDir7Solo -GetProcess $getProc }
+
+# 8. EndpointDir containing [1] brackets resolves normally (literal path, no wildcard expansion).
+$epDir8 = Join-Path $epCases 'dir[1]'
+[void][IO.Directory]::CreateDirectory($epDir8)
+$epFile8 = Join-Path $epDir8 '4106.json'
+Set-Content -LiteralPath $epFile8 -Encoding utf8NoBOM -Value (@{
+    pipe = 'ppcli-4106'; pid = 4106; install = $installA; protocol = 'ppcli/1'; build = '01234567'; token = 'tok6'
+} | ConvertTo-Json -Compress)
+$foundEp8 = Find-PPEndpoint -PPRoot $installA -EndpointDir $epDir8 -GetProcess $getProc
+Assert-Value 'endpoint dir with [1] brackets resolves normally' $foundEp8.pipe 'ppcli-4106'
+
 }
 finally { Remove-Scratch }
 

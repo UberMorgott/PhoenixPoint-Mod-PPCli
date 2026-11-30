@@ -154,6 +154,51 @@ try { $ruXml = ConvertTo-JUnitXml ([ordered]@{ ms = 1500; failed = 0; cases = @(
 finally { [Threading.Thread]::CurrentThread.CurrentCulture = $prevCulture }
 Assert-Value 'junit time is invariant (1.5 under ru-RU)' ([bool]($ruXml -match 'time="1\.5"')) 'True'
 
+# ---------------------------------------------------------------- paging cap, dropped rows, trace cursor
+$infinitePages = {
+    param($verb, $a)
+    [pscustomobject]@{ status = 'done'; result = [pscustomobject]@{ ok = $true; rows = @([pscustomobject]@{ s = ([long]$a.since + 1) }); next = ([long]$a.since + 1); hasMore = $true } }
+}
+Assert-Refusal 'Read-HarnessPages fails when hasMore stays true past MaxPages' 'exceeded 3 pages' `
+    { Read-HarnessPages $infinitePages 'events' ([ordered]@{ sub = 1 }) 0 3 }
+
+$dropCase = Read-TestCase (New-Case 'drop-events' '{"steps":[{"id":"a","verb":"state"}],"expect":{"events":[{"target":"@tac","event":"E","min":0,"max":1}]}}')
+$dropInvoker = {
+    param($verb, $a)
+    $r = switch ($verb) {
+        'log'    { [pscustomobject]@{ ok = $true; hooked = $true; next = 1 } }
+        'plan'   { [pscustomobject]@{ ok = $true } }
+        'events' {
+            if ($a.subscribe) { [pscustomobject]@{ ok = $true; sub = 5; next = 10 } }
+            elseif ($a.unsubscribe) { [pscustomobject]@{ ok = $true; removed = 1 } }
+            else { [pscustomobject]@{ ok = $true; rows = @(); next = 110; dropped = 99 } }
+        }
+    }
+    [pscustomobject]@{ status = 'done'; result = $r }
+}
+$dropRes = Invoke-TestCase $dropCase $dropInvoker
+Assert-Value 'events with dropped=99 fails max:1 expectation' ([string]$dropRes.ok) 'False'
+Assert-Value 'events dropped failure reports dropped row count' ((@($dropRes.fail) -join '|') -like '*99 row(s) were dropped before read*') 'True'
+
+$script:traceReadSince = $null
+$traceCursorCase = Read-TestCase (New-Case 'trace-cursor' '{"steps":[{"id":"a","verb":"state"}],"expect":{"traces":[{"type":"T","method":"M","match":"hit","min":1}]}}')
+$traceCursorInvoker = {
+    param($verb, $a)
+    $r = switch ($verb) {
+        'log'   { [pscustomobject]@{ ok = $true; hooked = $true; next = 1 } }
+        'plan'  { [pscustomobject]@{ ok = $true } }
+        'trace' {
+            if ($a.start) { [pscustomobject]@{ ok = $true; id = 11; next = 42 } }
+            elseif ($a.stop) { [pscustomobject]@{ ok = $true; stopped = 1; hits = 1 } }
+            else { $script:traceReadSince = $a.since; [pscustomobject]@{ ok = $true; rows = @([pscustomobject]@{ s = 43; m = 'hit' }); next = 43 } }
+        }
+    }
+    [pscustomobject]@{ status = 'done'; result = $r }
+}
+$traceCursorRes = Invoke-TestCase $traceCursorCase $traceCursorInvoker
+Assert-Value 'trace with match passes when matching row arrives after cursor' ([string]$traceCursorRes.ok) 'True'
+Assert-Value 'trace with match starts reading from trace next cursor' ([string]$script:traceReadSince) '42'
+
 }
 finally { Remove-Item $scratch -Recurse -Force -ErrorAction SilentlyContinue }
 

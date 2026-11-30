@@ -48,7 +48,12 @@ with no `ModSDK\` builds against another install via `-RefRoot`.
 
 A game started **by hand** publishes an endpoint exactly like one `run` launched: `PipeServer` writes
 `%LOCALAPPDATA%\ppcli\endpoints\<pid>.json` whenever the mod is enabled and armed, whoever started
-the process, and `connect` reads it from there (`ppcli.ps1:205-229`).
+the process, and `connect` reads it from there (`Find-PPEndpoint` in `paths.ps1`).
+
+**Steam Workshop install:** place `ppcli-enabled` at
+`<SteamLibrary>\steamapps\workshop\content\839770\3814071565\ppcli-enabled` beside `PPBridge.dll`,
+and launch the game **through Steam** (**Play Phoenix Point with mods** or `-mods` in Steam Launch
+Options) — starting `PhoenixPointWin64.exe` directly bypasses Steam Workshop mod loading.
 
 `deploy` prints the exact `New-Item` line with your own path in it. Delete `ppcli-enabled` when you
 are done for the day; the mod can stay enabled, it just goes inert.
@@ -147,11 +152,16 @@ nor from an administrator or SYSTEM.
 .\ppcli.ps1 connect snapshot '{"name":"before"}'            # save, and wait for it to finish
 .\ppcli.ps1 connect var '{"name":"ai_enabled","value":"false"}'
 .\ppcli.ps1 connect multi '[{"id":"a","verb":"state"},{"id":"b","verb":"call","args":{"op":"get","target":"@tac","member":"TurnNumber"}}]'
-.\ppcli.ps1 connect multi @requests.json                    # or `-` to read the array from stdin
+.\ppcli.ps1 connect multi '@requests.json'                  # or `-` to read UTF-8 JSON from stdin
+.\ppcli.ps1 connect call '@call.json'                       # `@file.json` (quoted in pwsh) and `-` work on any `connect <verb>` too
 .\ppcli.ps1 plan .\plans\spawn-at-coordinate.json '{"x":11.5,"z":-4.5,"faction":"alien"}'
 .\ppcli.ps1 plan .\plans\aim-and-run.json '{"x":-0.5,"y":0.0,"z":14.5,"command":"info","cmdArgs":[]}'
 .\ppcli.ps1 index                                           # ONE TIME: write catalog\defs.ndjson
 ```
+
+**Non-ASCII payloads on non-English Windows consoles:** pass `'@file.json'` (UTF-8 file; quote it in
+PowerShell because unquoted `@` is splatting) or `'-'` (UTF-8 stdin) to `connect <verb>` / `connect
+multi` to avoid shell or codepage mangling. Redirected stdout always emits UTF-8.
 
 **`run` and `batch` are not read-only, and neither side effect is obvious.** They snapshot
 `Options.jopt` before launching and **restore it byte-exact afterwards** — anything changed in the

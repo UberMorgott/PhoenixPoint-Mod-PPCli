@@ -490,7 +490,7 @@ co-op geoscape in ~2.5 min from cold.
 | …to a chosen path (must be absolute) | `.\ppcli.ps1 connect screenshot '{"path":"C:\\Temp\\shot.png"}'` |
 | a long plan is still running | `.\ppcli.ps1 connect status '{"jobId":"JOB_ID"}'` |
 | MANY calls at once (ONE PowerShell process, N short connections) | `.\ppcli.ps1 connect multi '[{"id":"a","verb":"state"},{"id":"b","verb":"roots"}]'` |
-| …the same, from a generated file | `.\ppcli.ps1 connect multi @requests.json` |
+| …the same, from a generated file | `.\ppcli.ps1 connect multi '@requests.json'` |
 
 `connect multi` is **one PowerShell process and one endpoint, with one short connection per
 request** — not one held-open pipe. It is **sequential, not transactional**: the whole array is

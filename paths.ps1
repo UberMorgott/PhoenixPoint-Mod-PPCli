@@ -52,7 +52,11 @@ function Get-PPPinLines([string] $PinFile) {
 # against pin line 1 before line 2 may be believed.
 function Test-PPSamePath([string] $a, [string] $b) {
     if (-not $a -or -not $b) { return $false }
-    return ([IO.Path]::GetFullPath($a).TrimEnd('\', '/') -ieq [IO.Path]::GetFullPath($b).TrimEnd('\', '/'))
+    try {
+        return ([IO.Path]::GetFullPath($a).TrimEnd('\', '/') -ieq [IO.Path]::GetFullPath($b).TrimEnd('\', '/'))
+    } catch {
+        return $false
+    }
 }
 
 function Get-PPPinnedInstall([string] $PinFile) {
@@ -240,4 +244,135 @@ function Find-PPProfileId([string] $Dir, [string] $PinFile, [string] $Install) {
     }
     throw ("REFUSED: $($ids.Count) Steam profiles under $profileRoot (" + ($ids -join ', ') +
            ') - pass -ProfileId <SteamID64> to say which one this install writes.')
+}
+
+<#
+  Endpoint discovery and stale-file sweep are separate decisions:
+  - Sweep (delete) ONLY when the filename's PID is dead or belongs to a non-game process.
+  - Once the PID is a live PhoenixPointWin64 (or PPCLI_TEST_ALIVE_PID), NEVER delete the file:
+    corrupt JSON, unreadable process Path, or a mismatched install (e.g. older Workshop PPBridge
+    writing steamapps\workshop\content) is skipped and reported without leaking the session token.
+#>
+function Find-PPEndpoint(
+    [string] $PPRoot,
+    [string] $EndpointDir = (Join-Path $env:LOCALAPPDATA 'ppcli\endpoints'),
+    [scriptblock] $OnInfo = $null,
+    [scriptblock] $GetProcess = { param([int]$Id) Get-Process -Id $Id -ErrorAction SilentlyContinue }
+) {
+    $armHint = if ($PPRoot) { [IO.Path]::Combine($PPRoot, 'Mods\PPBridge\ppcli-enabled') } else { '<PPRoot>\Mods\PPBridge\ppcli-enabled' }
+    if (-not (Test-Path -LiteralPath $EndpointDir)) {
+        throw ("REFUSED: no endpoints at $EndpointDir - no game with PPBridge is running. Use 'run' to cold-launch one, " +
+               "or launch through Steam ('Play Phoenix Point with mods' or '-mods' in Launch Options) with " +
+               "'$armHint' (or '<SteamLibrary>\steamapps\workshop\content\839770\3814071565\ppcli-enabled' for Steam Workshop).")
+    }
+
+    $live = @()
+    $skipped = New-Object Collections.Generic.List[string]
+    foreach ($f in Get-ChildItem -LiteralPath $EndpointDir -Filter '*.json' -File -ErrorAction SilentlyContinue) {
+        $stem = [IO.Path]::GetFileNameWithoutExtension($f.Name)
+        $filePid = 0
+        $isNumeric = ($stem -match '^\d+$') -and [int]::TryParse($stem, [ref]$filePid) -and ($filePid -gt 0)
+
+        if ($isNumeric) {
+            $p = & $GetProcess $filePid
+            # Offline pipe test only (selfcheck\client-pipetest.ps1): its stand-in server is a pwsh,
+            # not the game, so it names its own pid here. Never set outside that test.
+            $testOverride = ($p -and $env:PPCLI_TEST_ALIVE_PID -and [string]$filePid -eq $env:PPCLI_TEST_ALIVE_PID)
+            if (-not $p -or (-not $testOverride -and $p.Name -ne 'PhoenixPointWin64')) {
+                Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+                if ($OnInfo) { & $OnInfo "swept stale endpoint $($f.Name)" }
+                continue
+            }
+
+            $started = [datetime]::MinValue
+            $hasStarted = $false
+            try {
+                if ($null -ne $p.StartTime) {
+                    $started = [datetime]$p.StartTime
+                    $hasStarted = $true
+                }
+            } catch { }
+            if (-not $testOverride -and $hasStarted -and $f.LastWriteTimeUtc -lt $started.ToUniversalTime()) {
+                $skipped.Add("pid $filePid (endpoint predates process start)")
+                continue
+            }
+
+            $ep = $null
+            try { $ep = Get-Content -Raw -LiteralPath $f.FullName -Encoding utf8 | ConvertFrom-Json } catch { }
+            if (-not $ep) {
+                $skipped.Add("$($f.Name) (pid ${filePid}: unreadable or corrupt JSON)")
+                continue
+            }
+            if ([string]$ep.pid -ne [string]$filePid) {
+                $skipped.Add("$($f.Name) (pid ${filePid}: JSON pid '$($ep.pid)' does not match filename)")
+                continue
+            }
+            if ($ep.pipe -isnot [string] -or [string]::IsNullOrWhiteSpace($ep.pipe) -or
+                $ep.token -isnot [string] -or [string]::IsNullOrWhiteSpace($ep.token)) {
+                $skipped.Add("$($f.Name) (pid ${filePid}: missing or invalid pipe/token)")
+                continue
+            }
+            if (-not $testOverride) {
+                $exe = $null
+                $exeDir = $null
+                try {
+                    $exe = $p.Path
+                    if ($exe) { $exeDir = [IO.Path]::GetDirectoryName($exe) }
+                } catch { }
+                if (-not $exeDir) {
+                    $skipped.Add("$($f.Name) (pid ${filePid}: could not read process Path)")
+                    continue
+                }
+                $sameInstall = $false
+                try { $sameInstall = ($ep.install -is [string]) -and (Test-PPSamePath $ep.install $exeDir) } catch { $sameInstall = $false }
+                if (-not $sameInstall) {
+                    $rec = if ($ep.install) { ([string]$ep.install) -replace "`0", '\0' } else { '(missing)' }
+                    $skipped.Add("$($f.Name) (pid ${filePid}: recorded install '$rec' does not match running game '$exeDir' - update PPBridge and restart the game)")
+                    continue
+                }
+            }
+
+            $ep | Add-Member -NotePropertyName started -NotePropertyValue $started -Force
+            $live += $ep
+            continue
+        }
+
+        $ep = $null
+        try { $ep = Get-Content -Raw -LiteralPath $f.FullName -Encoding utf8 | ConvertFrom-Json } catch { }
+        $jsonPid = 0
+        $keep = $false
+        if ($ep -and $null -ne $ep.pid -and ([string]$ep.pid -match '^\d+$') -and [int]::TryParse([string]$ep.pid, [ref]$jsonPid) -and ($jsonPid -gt 0)) {
+            $p = & $GetProcess $jsonPid
+            if ($p -and $p.Name -eq 'PhoenixPointWin64') {
+                $keep = $true
+                $skipped.Add("$($f.Name) (non-numeric filename for live game pid $jsonPid)")
+            }
+        }
+        if (-not $keep) {
+            Remove-Item -LiteralPath $f.FullName -Force -ErrorAction SilentlyContinue
+            if ($OnInfo) { & $OnInfo "swept stale endpoint $($f.Name)" }
+        }
+    }
+
+    if ($live.Count -eq 0) {
+        if ($skipped.Count -gt 0) {
+            throw "REFUSED: no usable PPBridge endpoint for $PPRoot. Kept live game endpoint file(s): $($skipped -join '; ')."
+        }
+        throw ("REFUSED: no live PPBridge endpoint. Launch $PPRoot with -mods (or use 'run'). " +
+               "For Steam Workshop installs, launch through Steam ('Play Phoenix Point with mods' or '-mods' in Launch Options; launching PhoenixPointWin64.exe directly skips Workshop mods). " +
+               "Also check that '$armHint' exists - or '<SteamLibrary>\steamapps\workshop\content\839770\3814071565\ppcli-enabled' for Steam Workshop - the pipe is opt-in.")
+    }
+
+    # Installs can run side by side; -PPRoot decides which one this call means.
+    $mine = @($live | Where-Object { Test-PPSamePath $_.install $PPRoot })
+    if ($mine.Count -eq 0) {
+        $msg = "REFUSED: no endpoint for $PPRoot. Live: " + (($live | ForEach-Object { "$($_.install) (pid $($_.pid))" }) -join ', ')
+        if ($skipped.Count -gt 0) { $msg += "; skipped: $($skipped -join '; ')" }
+        throw $msg
+    }
+    if ($mine.Count -gt 1) {
+        $mine = @($mine | Sort-Object started -Descending)
+        if ($OnInfo) { & $OnInfo "$($mine.Count) endpoints for $PPRoot, using the newest game (pid $($mine[0].pid))" }
+    }
+    return $mine[0]
 }

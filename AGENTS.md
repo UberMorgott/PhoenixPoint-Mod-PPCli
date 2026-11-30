@@ -5,7 +5,7 @@ Runtime truth => query Phoenix Point via PPCLI. Decompiled source = intent only.
 ## Invariants
 
 - PowerShell 7. ONE compact JSON object on stdout; diagnostics → stderr. Notes off by default; `-Verbose`/`PPCLI_VERBOSE=1` on, `-Quiet`/`PPCLI_QUIET=1` force off. Safe: `.\ppcli.ps1 ... | ConvertFrom-Json`.
-- Opt-in: `<PPRoot>\Mods\PPBridge\ppcli-enabled` beside `PPBridge.dll`; `deploy` never creates it. Delete = disarm; relaunch = re-arm.
+- Opt-in: `<PPRoot>\Mods\PPBridge\ppcli-enabled` beside `PPBridge.dll` (Steam Workshop: `<SteamLibrary>\steamapps\workshop\content\839770\3814071565\ppcli-enabled`; MUST launch through Steam with `Play Phoenix Point with mods` or `-mods` in Launch Options — direct `PhoenixPointWin64.exe` launch skips Workshop mods); `deploy` never creates it. Delete = disarm; relaunch = re-arm.
 - Install: `-PPRoot`; else `ppcli-install.txt` (line 1 path, opt. line 2 SteamID64); else Steam discovery.
 - GATE: send nothing until `.\ppcli.ps1 connect state -PPRoot $PPRoot` answers. `index` only after gate.
 - Handles `h:<epoch>:<id>`: per session/scene, TTL 900 s. Root aliases resolved live.
@@ -14,9 +14,9 @@ Runtime truth => query Phoenix Point via PPCLI. Decompiled source = intent only.
 
 | Mode | Form |
 |---|---|
-| Live (17–60 ms) | `.\ppcli.ps1 connect <verb> '<json>'` |
+| Live (17–60 ms) | `.\ppcli.ps1 connect <verb> '<json>'` / `'@file.json'` / `-` (non-ASCII on non-English Windows consoles: quote `'@file.json'` or use `-` UTF-8 stdin) |
 | Live plan (prefer over loops) | `.\ppcli.ps1 plan .\plans\<file>.json '<vars>'` |
-| Live multi | `.\ppcli.ps1 connect multi '<array>'` / `@file.json` / `-` (sequential, not transactional) |
+| Live multi | `.\ppcli.ps1 connect multi '<array>'` / `'@file.json'` / `-` (sequential, not transactional) |
 | Cold one (~17 s) / batch | `.\ppcli.ps1 run <verb> '<json>'` / `batch .\jobs.json` (`[{"id","verb","args"}]`) |
 | Catalog | `.\ppcli.ps1 index` → `catalog\defs.ndjson` |
 | Mod tests | `.\ppcli.ps1 test <dir\|file.test.json> ['{vars}'] [-Cold] [-JUnit x.xml] [-Only rx]` → `{ok,passed,failed,ms,mode,cases:[{name,ok,ms,fail?}],junit?}`, exit 1 on any fail. Case = plan (`steps` or `plan` ref) + `setup`/`teardown` refs (`@plans/x.json`) + `expect {ok,code,step,results,log,events,traces}` — PLAYBOOK § Test |

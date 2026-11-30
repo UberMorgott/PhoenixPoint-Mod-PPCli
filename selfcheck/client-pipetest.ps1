@@ -1,4 +1,4 @@
-<#
+﻿<#
   The client half's offline gate. Drives the REAL ppcli.ps1 'connect' against a stand-in server that
   speaks the same frame format as src\Wire.cs, so endpoint discovery, the stale sweep, framing and
   the accepted -> status poll are all exercised with no game running.
@@ -14,6 +14,16 @@
 param([switch] $Falsify)
 
 $ErrorActionPreference = 'Stop'
+$origLocalAppData = $env:LOCALAPPDATA
+$tmpRoot = Join-Path ([IO.Path]::GetTempPath()) "ppcli-pipetest-$PID"
+New-Item -ItemType Directory -Force -Path $tmpRoot | Out-Null
+$env:LOCALAPPDATA = $tmpRoot
+
+$script:passed = 0
+$script:failed = 0
+$server = $null
+
+try {
 $dir = Join-Path $env:LOCALAPPDATA 'ppcli\endpoints'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 
@@ -23,9 +33,6 @@ $ep    = Join-Path $dir "$PID.json"
 $stale = Join-Path $dir '999999.json'
 Set-Content -Path $stale -Value '{"pipe":"dead","pid":999999,"install":"C:\\Gone","token":"t"}' -Encoding utf8NoBOM
 Set-Content -Path $ep -Value (@{ pipe = $pipe; pid = $PID; install = $fake; protocol = 'ppcli/1'; build = 'testbuild'; token = 'cafebabecafebabe' } | ConvertTo-Json -Compress) -Encoding utf8NoBOM
-
-$script:passed = 0
-$script:failed = 0
 
 # Same shape as tests\*.tests.ps1: -Falsify corrupts the EXPECTATION, never the code under test.
 function Assert-Value([string] $what, $actual, [string] $expected) {
@@ -45,6 +52,43 @@ function Assert-Match([string] $what, $actual, [string] $pattern) {
     else { $script:failed++; Write-Host "  FAIL $what : '$text' does not match /$pattern/" }
 }
 
+$cp866Wrapper = Join-Path $tmpRoot 'run-cp866.ps1'
+Set-Content -LiteralPath $cp866Wrapper -Encoding utf8NoBOM -Value @'
+[Text.Encoding]::RegisterProvider([Text.CodePagesEncodingProvider]::Instance)
+$cp866 = [Text.Encoding]::GetEncoding(866)
+[Console]::InputEncoding = $cp866
+[Console]::OutputEncoding = $cp866
+$cliPath = $args[0]
+$cliArgs = @($args | Select-Object -Skip 1)
+& $cliPath @cliArgs
+exit $LASTEXITCODE
+'@
+
+function Invoke-ChildCli([string] $CliPath, [string[]] $CliArgs, [string] $StdinUtf8 = $null, [byte[]] $StdinBytes = $null) {
+    $inBytes = if ($null -ne $StdinBytes) { $StdinBytes } elseif ($null -ne $StdinUtf8) { [Text.UTF8Encoding]::new($false).GetBytes($StdinUtf8) } else { $null }
+    $psi = [Diagnostics.ProcessStartInfo]::new('pwsh')
+    $psi.UseShellExecute = $false
+    $psi.RedirectStandardOutput = $true
+    $psi.RedirectStandardError = $true
+    if ($null -ne $inBytes) { $psi.RedirectStandardInput = $true }
+    foreach ($a in @('-NoProfile', '-File', $cp866Wrapper, $CliPath) + $CliArgs) { [void]$psi.ArgumentList.Add($a) }
+    $proc = [Diagnostics.Process]::Start($psi)
+    $errTask = $proc.StandardError.ReadToEndAsync()
+    if ($null -ne $inBytes) {
+        $proc.StandardInput.BaseStream.Write($inBytes, 0, $inBytes.Length)
+        $proc.StandardInput.BaseStream.Flush()
+        $proc.StandardInput.Close()
+    }
+    $ms = [IO.MemoryStream]::new()
+    $proc.StandardOutput.BaseStream.CopyTo($ms)
+    $proc.WaitForExit()
+    [void]$errTask.GetAwaiter().GetResult()
+    return [pscustomobject]@{
+        exitCode = $proc.ExitCode
+        stdout   = [Text.UTF8Encoding]::new($false).GetString($ms.ToArray()).Trim()
+    }
+}
+
 $server = Start-Job -ArgumentList $pipe -ScriptBlock {
     param($pipe)
     function ReadExact($s, $n) { $b = New-Object byte[] $n; $g = 0; while ($g -lt $n) { $r = $s.Read($b, $g, $n - $g); if ($r -le 0) { return $null }; $g += $r }; ,$b }
@@ -56,7 +100,10 @@ $server = Start-Job -ArgumentList $pipe -ScriptBlock {
                  '{"status":"done","id":"c1","jobId":"j3","result":{"ok":true,"echo":"one"}}',
                  '{"status":"done","id":"c1","jobId":"j4","result":{"ok":true,"row":1}}',
                  '{"status":"done","id":"c1","jobId":"j5","result":{"ok":false,"error":"row 2 refused"}}',
-                 '{"status":"done","id":"c1","jobId":"j6","result":{"ok":false,"code":"args","error":"pageSize must be 1..200"}}')
+                 '{"status":"done","id":"c1","jobId":"j6","result":{"ok":false,"code":"args","error":"pageSize must be 1..200"}}',
+                 '{"status":"done","id":"c1","jobId":"j7","result":{"ok":true,"echo":"Привет мир"}}',
+                 '{"status":"done","id":"c1","jobId":"j8","result":{"ok":true,"msg":"Привет мир"}}',
+                 '{"status":"done","id":"c1","jobId":"j9","result":{"ok":true,"bom":"Привет БОМ"}}')
     $seen = @()
     foreach ($r in $replies) {
         $s = New-Object IO.Pipes.NamedPipeServerStream $pipe, ([IO.Pipes.PipeDirection]::InOut)
@@ -75,12 +122,17 @@ $ready = (Get-Date).AddSeconds(30)
 # Listed, never opened: File.Exists on a pipe CONNECTS to it and eats the server's first frame.
 while (-not ([IO.Directory]::GetFiles('\\.\pipe\') -contains "\\.\pipe\$pipe") -and (Get-Date) -lt $ready) { Start-Sleep -Milliseconds 100 }
 
-# The endpoint's pid is THIS pwsh, which Test-EndpointAlive would reject as not-the-game and sweep:
-# every connect then refused and the server job waited forever for its 8 frames. The hook admits
+# The endpoint's pid is THIS pwsh, which Find-PPEndpoint would reject as not-the-game and sweep:
+# every connect then refused and the server job waited forever for its frames. The hook admits
 # exactly this pid; the 999999 file still goes through the real liveness check.
 $env:PPCLI_TEST_ALIVE_PID = [string]$PID
 $env:PPCLI_QUIET = '1'
 $sent = @()
+$cyrFile = Join-Path $tmpRoot 'cyrillic-call.json'
+Set-Content -LiteralPath $cyrFile -Encoding utf8NoBOM -Value '{"op":"invoke","type":"T","member":"M","args":["Привет мир"]}'
+$out6 = $null
+$out7 = $null
+$out8 = $null
 try {
     $cli = Join-Path (Split-Path -Parent $PSScriptRoot) 'ppcli.ps1'
     $out1 = (& $cli connect state -PPRoot $fake 2>$null) -join "`n"
@@ -89,6 +141,10 @@ try {
     $out4 = (& $cli connect multi '[{"id":"a","verb":"state"},{"id":"b","verb":"call","args":{"op":"get"}}]' -PPRoot $fake 2>$null) -join "`n"
     $out5  = (& $cli connect items '{"h":"h1","pageSize":400}' -PPRoot $fake 2>$null) -join "`n"
     $code5 = $LASTEXITCODE
+    $out6 = Invoke-ChildCli $cli @('connect', 'call', "@$cyrFile", '-PPRoot', $fake)
+    $out7 = Invoke-ChildCli $cli @('connect', 'multi', '-', '-PPRoot', $fake) '[{"id":"ru","verb":"call","args":{"op":"invoke","type":"T","member":"M","args":["Привет мир"]}}]'
+    $bomValidBytes = [byte[]]@(0xEF, 0xBB, 0xBF) + [Text.UTF8Encoding]::new($false).GetBytes('{"op":"invoke","type":"T","member":"M","args":["Привет БОМ"]}')
+    $out8 = Invoke-ChildCli $cli @('connect', 'call', '-', '-PPRoot', $fake) -StdinBytes $bomValidBytes
     # Bounded: a client that sent fewer frames leaves the server blocked in WaitForConnection, and
     # the frame-count assertion below then reports it instead of this test hanging.
     if (Wait-Job -Job $server -Timeout 30) { $sent = @(Receive-Job -Job $server) }
@@ -96,6 +152,7 @@ try {
 }
 finally {
     Remove-Job $server -Force -ErrorAction SilentlyContinue
+    $server = $null
     Remove-Item $ep -Force -ErrorAction SilentlyContinue
     $env:PPCLI_TEST_ALIVE_PID = $null
     $env:PPCLI_QUIET = $null
@@ -135,9 +192,19 @@ Assert-Value 'multi is not ok when a row refused' (& { if ($out4) { [string](Con
 Assert-Match 'multi sends the same token on every frame' $sent[6] '"token"\s*:\s*"cafebabecafebabe"'
 Assert-Match 'multi sends the second verb'       $sent[6] '"verb"\s*:\s*"call"'
 
-# Exactly seven frames: a client that re-polled a job already reported done, or skipped the poll and
+# ---------------------------------------------------------------- UTF-8 @file and stdin round-trip
+Assert-Match 'connect call @file sends Cyrillic intact on the wire' $sent[8] 'Привет мир'
+Assert-Match 'connect call @file writes Cyrillic as UTF-8 on redirected stdout' $out6.stdout 'Привет мир'
+Assert-Value 'connect call @file parses Cyrillic reply cleanly' (& { if ($out6.stdout) { [string](ConvertFrom-Json $out6.stdout).result.echo } }) 'Привет мир'
+Assert-Match 'connect multi - sends Cyrillic intact on the wire' $sent[9] 'Привет мир'
+Assert-Match 'connect multi - writes Cyrillic as UTF-8 on redirected stdout' $out7.stdout 'Привет мир'
+Assert-Value 'connect multi - parses Cyrillic reply cleanly' (& { if ($out7.stdout) { [string](ConvertFrom-Json $out7.stdout).results[0].reply.result.msg } }) 'Привет мир'
+Assert-Match 'connect call - with UTF-8 BOM sends Cyrillic intact on the wire' $sent[10] 'Привет БОМ'
+Assert-Value 'connect call - with UTF-8 BOM parses Cyrillic reply cleanly' (& { if ($out8.stdout) { [string](ConvertFrom-Json $out8.stdout).result.bom } }) 'Привет БОМ'
+
+# Exactly eleven frames: a client that re-polled a job already reported done, or skipped the poll and
 # printed 'accepted', both change this count - as would a multi that re-discovered the endpoint.
-Assert-Value 'the client sent one frame per exchange' $sent.Count '8'
+Assert-Value 'the client sent one frame per exchange' $sent.Count '11'
 
 # ---------------------------------------------------------------- a refusal is not an empty page
 # `items` refuses an out-of-range pageSize with ok:false and NO `items` key. Read off a process that
@@ -159,8 +226,35 @@ $both = @(& pwsh -NoProfile -File $cli connect multi '[{"id":"a","verb":"state"}
 Assert-Value 'an unasked-for run prints one line in total' $both.Count '1'
 Assert-Match 'a malformed row is caught before anything is sent' $bad "request 2 .*'verb'"
 
+# Invalid UTF-8 bytes in @file and stdin must be refused locally (exit 1, naming UTF-8) before any endpoint lookup.
+$badUtf8Bytes = [byte[]]@(0x7B, 0x22, 0x61, 0x22, 0x3A, 0x22, 0xC0, 0x22, 0x7D)
+$badUtf8File = Join-Path $tmpRoot 'bad-utf8.json'
+[IO.File]::WriteAllBytes($badUtf8File, $badUtf8Bytes)
+$badFileRes  = Invoke-ChildCli $cli @('connect', 'call', "@$badUtf8File", '-PPRoot', $fake)
+$badStdinRes = Invoke-ChildCli $cli @('connect', 'call', '-', '-PPRoot', $fake) -StdinBytes $badUtf8Bytes
+$badBomBytes = [byte[]]@(0xEF, 0xBB, 0xBF) + $badUtf8Bytes
+$badBomRes   = Invoke-ChildCli $cli @('connect', 'call', '-', '-PPRoot', $fake) -StdinBytes $badBomBytes
+$utf16Bytes  = [Text.Encoding]::Unicode.GetPreamble() + [Text.Encoding]::Unicode.GetBytes('{"a":"ok"}')
+$utf16Res    = Invoke-ChildCli $cli @('connect', 'call', '-', '-PPRoot', $fake) -StdinBytes $utf16Bytes
+Assert-Value 'invalid UTF-8 @file exits 1' $badFileRes.exitCode '1'
+Assert-Match 'invalid UTF-8 @file refuses locally naming UTF-8' $badFileRes.stdout 'UTF-8'
+Assert-Value 'invalid UTF-8 stdin exits 1' $badStdinRes.exitCode '1'
+Assert-Match 'invalid UTF-8 stdin refuses locally naming UTF-8' $badStdinRes.stdout 'UTF-8'
+Assert-Value 'invalid UTF-8 with BOM on stdin exits 1' $badBomRes.exitCode '1'
+Assert-Match 'invalid UTF-8 with BOM on stdin refuses locally naming UTF-8' $badBomRes.stdout 'UTF-8'
+Assert-Value 'UTF-16LE with BOM on stdin exits 1' $utf16Res.exitCode '1'
+Assert-Match 'UTF-16LE with BOM on stdin refuses locally naming UTF-8' $utf16Res.stdout 'UTF-8'
+
 # ---------------------------------------------------------------- the endpoint directory
 Assert-Value 'a dead endpoint file is swept' ($(if (Test-Path $stale) { 'survived' } else { 'swept' })) 'swept'
+}
+finally {
+    if ($server) { Remove-Job $server -Force -ErrorAction SilentlyContinue }
+    $env:PPCLI_TEST_ALIVE_PID = $null
+    $env:PPCLI_QUIET = $null
+    $env:LOCALAPPDATA = $origLocalAppData
+    Remove-Item -LiteralPath $tmpRoot -Recurse -Force -ErrorAction SilentlyContinue
+}
 
 Write-Host "passed=$($script:passed) failed=$($script:failed)"
 if ($Falsify) {

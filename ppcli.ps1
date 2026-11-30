@@ -180,7 +180,7 @@ function Get-ColdLaunch {
 # -mods turns PPModLoader on; -logFile keeps this run out of the shared LocalLow log. -PassThru is
 # load-bearing: $cold.game.Id is the only handle Stop-ColdGame may ever use.
 function Start-ColdGame($cold) {
-    $cold.game = Start-Process -FilePath $exe -ArgumentList '-mods', '-logFile', $cold.logPath -PassThru
+    $cold.game = Start-Process -FilePath $exe -ArgumentList '-mods', '-logFile', "`"$($cold.logPath)`"" -PassThru
     Info "launched PID $($cold.game.Id) (the only process this run may stop)"
 }
 
@@ -259,62 +259,31 @@ function Invoke-Jobs([string] $jobsJson) {
 
 # ---------------------------------------------------------------- pipe transport (the fast path)
 
-# A discovery file outlives a crash, so "the file exists" proves nothing. Neither does a live PID:
-# Windows RECYCLES pids, so a dead game's number comes back as some unrelated process and the file
-# survives the sweep, wins the pick and every verb then hangs in Connect() until it times out.
-# The endpoint is real only if its pid is still the GAME of that install - matched by executable
-# path, the way a running install is matched before a deploy.
-function Test-EndpointAlive($ep) {
-    $p = Get-Process -Id $ep.pid -ErrorAction SilentlyContinue
-    # Offline pipe test only (selfcheck\client-pipetest.ps1): its stand-in server is a pwsh, not the
-    # game, so it names its own pid here. Never set outside that test.
-    if ($p -and $env:PPCLI_TEST_ALIVE_PID -and [string]$ep.pid -eq $env:PPCLI_TEST_ALIVE_PID) { return $p }
-    if (-not $p -or $p.Name -ne 'PhoenixPointWin64') { return $null }
-    if ($ep.install) {
-        $exe = $null
-        try { $exe = $p.Path } catch { }
-        # No readable path (rare, another user's process) is not proof of a stale file: the name
-        # already matched, so keep it rather than sweep a working endpoint.
-        if ($exe -and ([IO.Path]::GetFullPath($exe) -ine
-                       [IO.Path]::GetFullPath((Join-Path $ep.install.TrimEnd('\', '/') 'PhoenixPointWin64.exe')))) { return $null }
-    }
-    $p
-}
+# Endpoint discovery and sweep live in paths.ps1 (Find-PPEndpoint) so offline tests cover them directly.
+function Get-Endpoint { Find-PPEndpoint -PPRoot $PPRoot -OnInfo { param($m) Info $m } }
 
-function Get-Endpoint {
-    $dir = Join-Path $env:LOCALAPPDATA 'ppcli\endpoints'
-    if (-not (Test-Path $dir)) { throw "REFUSED: no endpoints at $dir - no game with PPBridge is running. Use 'run' to cold-launch one." }
-
-    $live = @()
-    foreach ($f in Get-ChildItem -Path $dir -Filter '*.json' -ErrorAction SilentlyContinue) {
-        $ep = $null
-        try { $ep = Get-Content -Raw $f.FullName | ConvertFrom-Json } catch { }
-        $proc = $null
-        if ($ep -and $ep.pid) { $proc = Test-EndpointAlive $ep }
-        if ($proc) {
-            # Newest game wins the tie below; two endpoints for one install means an older one leaked.
-            $ep | Add-Member -NotePropertyName started -NotePropertyValue $proc.StartTime -Force
-            $live += $ep; continue
-        }
-        Remove-Item $f.FullName -Force -ErrorAction SilentlyContinue
-        Info "swept stale endpoint $($f.Name)"
+# Read inline JSON, '@file.json' (strict UTF-8), or '-' (strict UTF-8 stdin) without codepage mangling.
+function Read-JsonText([string] $Value) {
+    if ($Value -ne '-' -and -not $Value.StartsWith('@')) { return $Value }
+    $bytes = $null; $label = $null; $emptyMsg = $null
+    if ($Value -eq '-') {
+        $ms = New-Object IO.MemoryStream
+        try { [Console]::OpenStandardInput().CopyTo($ms); $bytes = $ms.ToArray() }
+        finally { $ms.Dispose() }
+        $label = "stdin ('-')"; $emptyMsg = 'no JSON provided on stdin'
     }
-    if ($live.Count -eq 0) {
-        throw ("REFUSED: no live PPBridge endpoint. Launch $PPRoot with -mods (or use 'run'), and check " +
-               "that '$(Join-Path $PPRoot 'Mods\PPBridge\ppcli-enabled')' exists - the pipe is opt-in.")
+    else {
+        $p = $Value.Substring(1)
+        if (-not $p -or -not (Test-Path -LiteralPath $p)) { throw "no request file at $p" }
+        $bytes = [IO.File]::ReadAllBytes((Resolve-Path -LiteralPath $p).ProviderPath)
+        $label = "'$p'"; $emptyMsg = "request file is empty: $p"
     }
-
-    # Installs can run side by side; -PPRoot decides which one this call means.
-    $want = $PPRoot.TrimEnd('\', '/')
-    $mine = @($live | Where-Object { $_.install -and $_.install.TrimEnd('\', '/') -ieq $want })
-    if ($mine.Count -eq 0) {
-        throw ("REFUSED: no endpoint for $PPRoot. Live: " + (($live | ForEach-Object { "$($_.install) (pid $($_.pid))" }) -join ', '))
-    }
-    if ($mine.Count -gt 1) {
-        $mine = @($mine | Sort-Object started -Descending)
-        Info "$($mine.Count) endpoints for $PPRoot, using the newest game (pid $($mine[0].pid))"
-    }
-    $mine[0]
+    $utf8Strict = New-Object Text.UTF8Encoding $false, $true
+    $off = if ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { 3 } else { 0 }
+    try { $text = $utf8Strict.GetString($bytes, $off, $bytes.Length - $off) }
+    catch [Text.DecoderFallbackException] { throw "invalid UTF-8 in $label" }
+    if ([string]::IsNullOrWhiteSpace($text)) { throw $emptyMsg }
+    return $text
 }
 
 # The frame the PLAYER sees, which the in-engine capture cannot reach. `screenshot` runs at
@@ -586,12 +555,18 @@ function Resolve-PlanVars($vars, [string[]] $Skip = @()) {
     $vars
 }
 
+$script:savedOutEnc = $null
+$script:exitCode = 0
+if ([Console]::IsOutputRedirected) {
+    $script:savedOutEnc = [Console]::OutputEncoding
+    [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+}
 try {
 # Inside the try so a discovery refusal still leaves exactly one JSON object on stdout.
 if (-not $PPRoot) { $PPRoot = Find-PPInstall; Info "install: $PPRoot ($(Format-InstallOrigin (Get-PPPinnedInstall)))" }
-$modDir   = Join-Path $PPRoot 'Mods\PPBridge'
-$exe      = Join-Path $PPRoot 'PhoenixPointWin64.exe'
-$jobsPath = Join-Path $modDir 'ppcli-jobs.json'
+$modDir   = [IO.Path]::Combine($PPRoot, 'Mods\PPBridge')
+$exe      = [IO.Path]::Combine($PPRoot, 'PhoenixPointWin64.exe')
+$jobsPath = [IO.Path]::Combine($modDir, 'ppcli-jobs.json')
 
 switch ($Command) {
     'deploy' {
@@ -611,7 +586,7 @@ switch ($Command) {
     'batch' {
         if (-not $Arg1) { throw "usage: ppcli.ps1 batch <file>" }
         if (-not (Test-Path $Arg1)) { throw "no batch file at $Arg1" }
-        $text = Get-Content -Raw $Arg1
+        $text = Get-Content -Raw -Encoding utf8 $Arg1
         # -NoEnumerate: without it a one-job array arrives as a scalar and a valid batch is refused.
         $parsed = ConvertFrom-Json $text -NoEnumerate       # refuse a malformed batch before launching
         if ($parsed -isnot [array]) { throw "$Arg1 must be a JSON ARRAY of {id,verb,args} objects" }
@@ -627,20 +602,14 @@ switch ($Command) {
         Invoke-Jobs $text | ConvertTo-Json -Depth 12 -Compress
     }
     'connect' {
-        if (-not $Arg1) { throw "usage: ppcli.ps1 connect <verb> [json-args]" }
+        if (-not $Arg1) { throw "usage: ppcli.ps1 connect <verb> [json-args|'@file.json'|-]" }
         # N VERBS, ONE PROCESS. Not a game-side verb: the pipe is one request per connection either
         # way, and what cost four minutes for a 188-call enumeration was PowerShell start-up, not the
         # game (which answers in 17-60 ms). The endpoint is discovered ONCE and every request rides
         # the same token; `batch` is untouched because it cold-launches by design.
         if ($Arg1 -eq 'multi') {
-            if (-not $Arg2) { throw "usage: ppcli.ps1 connect multi '<json array of {id,verb,args}>' | @requests.json | -" }
-            $text = if ($Arg2 -eq '-') { [Console]::In.ReadToEnd() }
-                    elseif ($Arg2.StartsWith('@')) {
-                        $p = $Arg2.Substring(1)
-                        if (-not (Test-Path $p)) { throw "no request file at $p" }
-                        Get-Content -Raw $p
-                    }
-                    else { $Arg2 }
+            if (-not $Arg2) { throw "usage: ppcli.ps1 connect multi '<json array of {id,verb,args}>' | '@requests.json' | -" }
+            $text = Read-JsonText $Arg2
             # -NoEnumerate: a one-request array would otherwise arrive as a scalar and be refused.
             $reqs = ConvertFrom-Json $text -NoEnumerate -Depth 64
             if ($reqs -isnot [array]) { throw "connect multi takes a JSON ARRAY of {id, verb, args} objects" }
@@ -679,7 +648,7 @@ switch ($Command) {
         elseif ($Arg1 -eq 'screenshot' -and $Window) {
             # Nothing is sent to the game: the pipe is used only to learn WHICH process to capture,
             # so this works while the engine capture is refused (D3D12 + timeScale 0) as well.
-            $shotArgs = if ($Arg2) { ConvertFrom-Json $Arg2 -NoEnumerate } else { $null }
+            $shotArgs = if ($Arg2) { ConvertFrom-Json (Read-JsonText $Arg2) -NoEnumerate } else { $null }
             $path = if ($shotArgs -and $shotArgs.PSObject.Properties['path']) { $shotArgs.path } else { $null }
             if ($path -and -not [IO.Path]::IsPathRooted($path)) { throw "screenshot's `"path`" must be an absolute path" }
             $ep = Get-Endpoint
@@ -692,7 +661,7 @@ switch ($Command) {
         else {
             $args1 = $null
             # -NoEnumerate: a top-level JSON array of args would otherwise arrive as a scalar.
-            if ($Arg2) { $args1 = ConvertFrom-Json $Arg2 -NoEnumerate }   # fails loudly here, not in the game
+            if ($Arg2) { $args1 = ConvertFrom-Json (Read-JsonText $Arg2) -NoEnumerate }   # fails loudly here, not in the game
             Assert-MutateAllowed $args1 $Arg1
             Send-Verb $Arg1 $args1
         }
@@ -702,7 +671,7 @@ switch ($Command) {
         if (-not (Test-Path $Arg1)) { throw "no plan file at $Arg1" }
         # Parsed HERE so a malformed plan is a local error with a line number, not a refusal from
         # inside the game five seconds later.
-        $planObj = ConvertFrom-Json (Get-Content -Raw $Arg1) -NoEnumerate -Depth 64
+        $planObj = ConvertFrom-Json (Get-Content -Raw -Encoding utf8 $Arg1) -NoEnumerate -Depth 64
         if (-not $planObj.steps) { throw "$Arg1 has no 'steps' array" }
         Assert-MutateAllowed $planObj
         # THE CLIENT MUST NOT BE THE SHORTER CLOCK. -TimeoutSeconds defaults to 300, and six shipped
@@ -867,7 +836,7 @@ switch ($Command) {
 # `if ($LASTEXITCODE -ne 0)` read a stale value and called a good index a failure - or worse.
 # A verb that PRINTED a refusal exits non-zero too: the JSON says ok:false, and a caller that reads
 # one field off it would otherwise never learn the answer was a refusal and not a finding.
-exit ($script:AnyRefusal ? 1 : 0)
+$script:exitCode = ($script:AnyRefusal ? 1 : 0)
 }
 catch {
     # THE CONTRACT IS ONE JSON OBJECT, ALWAYS - a refusal included. A bare throw here left stdout
@@ -875,5 +844,9 @@ catch {
     # reason was only ever on stderr. The exit code still says it failed. ONCE, on stdout: the same
     # text on stderr as well doubled every refusal an agent that captures both streams read.
     [ordered]@{ ok = $false; error = $_.Exception.Message } | ConvertTo-Json -Compress
-    exit 1
+    $script:exitCode = 1
 }
+finally {
+    if ($null -ne $script:savedOutEnc) { [Console]::OutputEncoding = $script:savedOutEnc }
+}
+exit $script:exitCode

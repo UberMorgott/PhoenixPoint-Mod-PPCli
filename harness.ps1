@@ -284,6 +284,7 @@ function Invoke-HarnessVerb($Invoke, [string] $Verb, $VerbArgs) {
 function Read-HarnessPages($Invoke, [string] $Verb, $BaseArgs, [long] $Since, [int] $MaxPages = 20) {
     $rows = New-Object Collections.Generic.List[object]
     $dropped = 0
+    $more = $false
     for ($p = 0; $p -lt $MaxPages; $p++) {
         $a = [ordered]@{}
         foreach ($k in $BaseArgs.Keys) { $a[$k] = $BaseArgs[$k] }
@@ -293,8 +294,10 @@ function Read-HarnessPages($Invoke, [string] $Verb, $BaseArgs, [long] $Since, [i
         foreach ($row in @($r.rows)) { if ($row) { $rows.Add($row) } }
         if ($r.dropped) { $dropped += [int]$r.dropped }
         $Since = [long]$r.next
-        if (-not $r.hasMore) { break }
+        $more = [bool]$r.hasMore
+        if (-not $more) { break }
     }
+    if ($more) { throw "$Verb read exceeded $MaxPages pages (hasMore still true)" }
     [pscustomobject]@{ rows = $rows.ToArray(); dropped = $dropped }
 }
 
@@ -333,7 +336,7 @@ function Invoke-TestCase($Case, $Invoke, $Vars = $null) {
                 foreach ($k in 'sig', 'assembly', 'force', 'args') { if ($null -ne $t.$k) { $start[$k] = $t.$k } }
                 $r = Invoke-HarnessVerb $Invoke 'trace' @{ start = $start }
                 if (-not $r.ok) { throw "trace[$i] $($t.type).$($t.method) refused: $($r.code) $($r.error)" }
-                $traceIds[$i] = [int]$r.id
+                $traceIds[$i] = @{ id = [int]$r.id; since = [long]($r.next ?? 0) }
                 if (-not $r.existing) { $ownTraces.Add([int]$r.id) }
             }
             $i++
@@ -360,14 +363,18 @@ function Invoke-TestCase($Case, $Invoke, $Vars = $null) {
         $i = 0
         foreach ($t in @($x.traces)) {
             if (-not $t) { continue }
-            $id = $traceIds[$i]
+            $tr = $traceIds[$i]
             if ($t.var) {
                 $saved = if ($run.plan.output) { $run.plan.output."`$v:$($t.var)" } else { $null }
-                $id = if ($saved -and $saved.id) { [int]$saved.id } else { $null }
-                if ($null -eq $id) { $run.errors.Add("trace[$i] var $($t.var): no trace id saved (the step failed or was skipped)"); $run.traces[$i] = 0; $i++; continue }
+                $tr = if ($saved -and $saved.id) { @{ id = [int]$saved.id; since = [long]($saved.next ?? 0) } } else { $null }
+                if (-not $tr) { $run.errors.Add("trace[$i] var $($t.var): no trace id saved (the step failed or was skipped)"); $run.traces[$i] = 0; $i++; continue }
             }
-            if ($t.match) { $run.traces[$i] = (Read-HarnessPages $Invoke 'trace' ([ordered]@{ id = $id; match = $t.match }) 0).rows.Count }
-            else { $run.traces[$i] = [int](Invoke-HarnessVerb $Invoke 'trace' @{ id = $id }).hits }
+            if ($t.match) {
+                $got = Read-HarnessPages $Invoke 'trace' ([ordered]@{ id = $tr.id; match = $t.match }) $tr.since
+                if ($got.dropped -gt 0) { $run.errors.Add("trace[$i] $(Get-ExpectLabel $t 'trace'): $($got.dropped) row(s) were dropped before read") }
+                $run.traces[$i] = $got.rows.Count
+            }
+            else { $run.traces[$i] = [int](Invoke-HarnessVerb $Invoke 'trace' @{ id = $tr.id }).hits }
             $i++
         }
         $i = 0
@@ -381,7 +388,9 @@ function Invoke-TestCase($Case, $Invoke, $Vars = $null) {
             }
             $a = [ordered]@{ sub = $s.sub }
             if ($e.match) { $a.match = $e.match }
-            $run.events[$i] = (Read-HarnessPages $Invoke 'events' $a $s.since).rows.Count
+            $got = Read-HarnessPages $Invoke 'events' $a $s.since
+            if ($got.dropped -gt 0) { $run.errors.Add("event[$i] $(Get-ExpectLabel $e 'event'): $($got.dropped) row(s) were dropped before read") }
+            $run.events[$i] = $got.rows.Count
             $i++
         }
         if ($x.log) {

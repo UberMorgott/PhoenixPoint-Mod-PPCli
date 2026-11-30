@@ -2829,6 +2829,29 @@ namespace Morgott.PPBridge
             int pid;
             Check("endpoint-pid-parse", Wire.TryPid("{\"a\":1,\"pid\": 31337 ,\"b\":2}", out pid) && pid == 31337, "" + pid);
             Check("endpoint-pid-garbage", !Wire.TryPid("{\"pid\":\"nope\"}", out pid), "string pid accepted");
+            Check("file-pid-numeric", Wire.TryFilePid(@"C:\endpoints\12345.json", out pid) && pid == 12345, "" + pid);
+            Check("file-pid-nonnumeric", !Wire.TryFilePid("foo.json", out pid), "foo.json accepted");
+            Check("file-pid-zero", !Wire.TryFilePid("0.json", out pid), "0.json accepted");
+            Check("file-pid-negative", !Wire.TryFilePid("-5.json", out pid), "-5.json accepted");
+            Check("file-pid-null", !Wire.TryFilePid(null, out pid) && !Wire.TryFilePid("", out pid), "null/empty accepted");
+
+            string wsMod = @"E:\SteamLibrary\steamapps\workshop\content\839770\3814071565";
+            string steamInstall = @"E:\SteamLibrary\steamapps\common\Phoenix Point";
+            Check("install-root-exe-over-workshop",
+                string.Equals(Wire.ResolveInstallRoot(steamInstall + @"\PhoenixPointWin64.exe", null, wsMod), steamInstall, StringComparison.OrdinalIgnoreCase),
+                "" + Wire.ResolveInstallRoot(steamInstall + @"\PhoenixPointWin64.exe", null, wsMod));
+            Check("install-root-datapath-slashes",
+                string.Equals(Wire.ResolveInstallRoot(null, "E:/SteamLibrary/steamapps/common/Phoenix Point/PhoenixPointWin64_Data/", wsMod), steamInstall, StringComparison.OrdinalIgnoreCase),
+                "" + Wire.ResolveInstallRoot(null, "E:/SteamLibrary/steamapps/common/Phoenix Point/PhoenixPointWin64_Data/", wsMod));
+            Check("install-root-local-mods",
+                string.Equals(Wire.ResolveInstallRoot(null, null, @"D:\PP-Instance2\Mods\PPBridge"), @"D:\PP-Instance2", StringComparison.OrdinalIgnoreCase),
+                "" + Wire.ResolveInstallRoot(null, null, @"D:\PP-Instance2\Mods\PPBridge"));
+            Check("install-root-workshop-only-null",
+                Wire.ResolveInstallRoot(null, null, wsMod) == null,
+                "" + Wire.ResolveInstallRoot(null, null, wsMod));
+            Check("install-root-all-empty-null",
+                Wire.ResolveInstallRoot(null, "", "   ") == null,
+                "" + Wire.ResolveInstallRoot(null, "", "   "));
 
             // --- P1 projection: the result is frozen to JSON on the main thread and must embed
             // verbatim, not as an escaped string, when the pipe thread wraps it.

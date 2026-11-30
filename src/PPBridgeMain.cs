@@ -130,12 +130,20 @@ namespace Morgott.PPBridge
             try { Application.logMessageReceivedThreaded += OnLog; LogTap.Hooked = true; }
             catch (Exception ex) { log?.LogError("PPBridge log hook THREW " + ex); }
 
-            try
+            string install = InstallRoot();
+            if (string.IsNullOrEmpty(install))
             {
-                pipe = new PipeServer(Runner.Enqueue, Say);
-                pipe.Start(InstallRoot());
+                log?.LogError("PPBridge: could not resolve game install root (ModDir='" + (ModDir ?? "<null>") + "') - pipe not started.");
             }
-            catch (Exception ex) { log?.LogError("PPBridge pipe THREW " + ex); }
+            else
+            {
+                try
+                {
+                    pipe = new PipeServer(Runner.Enqueue, Say);
+                    pipe.Start(install);
+                }
+                catch (Exception ex) { log?.LogError("PPBridge pipe THREW " + ex); }
+            }
         }
 
         public override void OnModDisabled()
@@ -205,18 +213,18 @@ namespace Morgott.PPBridge
         }
 
         /// <summary>
-        /// The install this session belongs to, for the discovery file and the pipe name. ModDir is
-        /// &lt;install&gt;\Mods\PPBridge, so the install is two levels up; anything unexpected falls
-        /// back to ModDir itself, which is still unique per install.
+        /// The install this session belongs to, for the discovery file and the pipe name: process
+        /// exe directory first, then Unity's dataPath parent, then local &lt;install&gt;\Mods\&lt;mod&gt;.
         /// </summary>
         private static string InstallRoot()
         {
-            try
-            {
-                DirectoryInfo mods = Directory.GetParent(ModDir ?? ".");
-                return mods != null && mods.Parent != null ? mods.Parent.FullName : ModDir;
-            }
-            catch (Exception) { return ModDir; }
+            string exe = null;
+            try { using (Process p = Process.GetCurrentProcess()) exe = p.MainModule != null ? p.MainModule.FileName : null; }
+            catch (Exception) { }
+            string data = null;
+            try { data = Application.dataPath; }
+            catch (Exception) { }
+            return Wire.ResolveInstallRoot(exe, data, ModDir);
         }
 
         internal static void Say(string msg) { log?.LogInfo(msg); }
