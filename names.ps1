@@ -138,6 +138,13 @@ function Resolve-DefValue {
     if (-not $family) { return $Value }
     if ([string]::IsNullOrWhiteSpace($Value)) { return $Value }
 
+    # A def GUID (bare or braced) for an actor/item/weapon var resolves directly on the live bridge
+    # without needing a catalog hit; researchId still resolves by ResearchDef.Id in the catalog.
+    if ($family -in @('actor', 'item', 'weapon') -and
+        $Value -match '^(\{[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}\}|[0-9a-fA-F]{8}-([0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12})$') {
+        return $Value
+    }
+
     # The alias is FOUND here but not applied yet: aliases.ndjson is hand-edited and unvalidated, so a
     # casual name that happens to equal a real def name must not steer a correct exact input elsewhere.
     # The exact def name wins; the alias is the fallback.
@@ -181,6 +188,15 @@ function Resolve-DefValue {
     }
     elseif ($aliasRow) { $aliased = $true }
 
+    # A full *Def name with no exact catalog hit (e.g. a newly added mod def or alias target absent
+    # from a stale catalog) passes through with a warning BEFORE substring matching, so
+    # `Demo_TacCharacterDef` never silently resolves to `CopyOf_Demo_TacCharacterDef`.
+    if ($family -in @('actor', 'item', 'weapon') -and $Value -match '^[A-Za-z0-9_.-]+Def$') {
+        Write-PPNote ("$VarName '$Value' is not in $defs (stale catalog? Run '.\ppcli.ps1 index' to refresh) - " +
+                      'sending it as given.')
+        return $Value
+    }
+
     if ($hits.Count -eq 1) {
         $resolved = Get-RowValue $hits[0]
         Write-PPNote "$VarName '$Value' -> '$resolved' (unique $family match)"
@@ -189,7 +205,7 @@ function Resolve-DefValue {
 
     if ($hits.Count -eq 0) {
         # A curated alias the catalog does not know is a STALE catalog, not a bad request - send the
-        # name and let the game answer. An un-aliased miss is the caller's typo and is refused.
+        # name and let the game answer.
         if ($aliased) {
             Write-PPNote "alias target '$Value' is not in $defs (stale catalog?) - sending it as given"
             return $Value

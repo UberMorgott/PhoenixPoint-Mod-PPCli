@@ -97,6 +97,29 @@ Assert-Value 'a curated alias the catalog does not know still goes as given' `
 Assert-Throws 'an ambiguous substring REFUSES' { Resolve-Fixture 'defName' 'Crabman_' }
 Assert-Throws 'an unknown name REFUSES'        { Resolve-Fixture 'defName' 'Zoanthrope' }
 
+# GH #2: GUIDs (braced or bare) and full *Def names absent from a stale catalog pass through for
+# actor/item/weapon vars so the live game resolves them; researchId and short unknown names refuse.
+Assert-Value 'a braced GUID passes through for defName' `
+    (Resolve-Fixture 'defName' '{9F469554-94EE-9207-830E-BFEBF3B23C7E}') '{9F469554-94EE-9207-830E-BFEBF3B23C7E}'
+
+Assert-Value 'a bare UUID passes through for weaponDef' `
+    (Resolve-Fixture 'weaponDef' '9f469554-94ee-9207-830e-bfebf3b23c7e') '9f469554-94ee-9207-830e-bfebf3b23c7e'
+
+Assert-Throws 'a GUID is still REFUSED for researchId' `
+    { Resolve-Fixture 'researchId' '{9F469554-94EE-9207-830E-BFEBF3B23C7E}' }
+
+Assert-Value 'a full *Def name absent from catalog passes through for defName' `
+    (Resolve-Fixture 'defName' 'ct_creature_demo_CharacterTemplateDef') 'ct_creature_demo_CharacterTemplateDef'
+
+Assert-Value 'a full *Def name absent from catalog does NOT resolve to CopyOf_* substring' `
+    (Resolve-Fixture 'defName' 'Demo_TacCharacterDef') 'Demo_TacCharacterDef'
+
+Assert-Value 'an alias targeting a *Def name absent from catalog does NOT resolve to CopyOf_* substring' `
+    (Resolve-Fixture 'defName' 'demo') 'Demo_TacCharacterDef'
+
+Assert-Value 'a lowercase *def full name absent from catalog does NOT resolve to CopyOf_* substring' `
+    (Resolve-Fixture 'defName' 'demo_taccharacterdef') 'demo_taccharacterdef'
+
 # aliases.ndjson is hand-edited and unvalidated: a casual name that happens to equal a real def name
 # must NOT steer a correct exact input somewhere else. The fixture aliases Swarmer_TacCharacterDef
 # (a real def) to the Berserker on purpose.

@@ -17,7 +17,10 @@
     "//tags-default": "EMPTY, and it must stay an ARRAY - the spread refuses a non-array loudly rather than passing the literal through. An empty one splices nothing.",
     "tags": [],
     "menuTimeoutMs": 120000,
-    "loadTimeoutMs": 420000
+    "loadTimeoutMs": 420000,
+    "LB": { "ok": false, "value": null },
+    "LP": { "ok": false, "value": null },
+    "QSTATS": { "ok": false }
   },
 
   "steps": [
@@ -49,6 +52,24 @@
                 "call": { "op": "get", "target": "@level", "member": "IsPlaying" } } },
 
     { "id": "load", "verb": "console", "args": { "command": "loadmap", "args": [ "${scene}", "${seed}", "${...tags}" ] } },
+    { "//STATISTICS": "loadmap leaves TacticalGameParams.Statistics null (MapPlot.cs:342-366); TFTV dereferences it on level load and on player-unit deaths (ISSUES.md 2026-10-18). Populate it on the queued LoadLevelGameResult immediately before MenuCrt consumes it (onError:continue + chained if guards so a null/consumed _levelResult never crashes ${LP.value.h} and QSTATS.ok stays defined), with an early fallback on @tac.TacticalGameParams BEFORE wait {ready} so even the fallback runs before turn-0 hooks.",
+      "id": "queued-result", "verb": "call", "save": "LR", "onError": "continue",
+      "args": { "op": "get", "target": "@phoenix", "member": "_levelResult" } },
+    { "id": "queued-binding", "verb": "call", "save": "LB", "if": "${LR.ok}", "onError": "continue",
+      "args": { "op": "get", "target": "${LR.value.h}", "member": "LevelSceneBinding" } },
+    { "id": "queued-params", "verb": "call", "save": "LP", "if": "${LB.ok}", "onError": "continue",
+      "args": { "op": "get", "target": "${LB.value.h}", "member": "LevelParams" } },
+    { "id": "init-queued-statistics", "verb": "call", "save": "QSTATS", "if": "${LP.ok}", "onError": "continue",
+      "args": { "op": "set", "target": "${LP.value.h}", "member": "Statistics",
+                "value": { "$new": { "type": "PhoenixPoint.Common.Core.PhoenixStatistics" } } } },
+
+    { "//": "Early fallback before `ready`: wait on @tac.TacticalGameParams every frame when the queued path missed, so Statistics is set before turn-0 hooks run.",
+      "id": "wait-early-params", "verb": "wait", "save": "GP0", "unless": "${QSTATS.ok}",
+      "args": { "timeoutMs": "${loadTimeoutMs}", "everyFrames": 1,
+                "call": { "op": "get", "target": "@tac", "member": "TacticalGameParams" } } },
+    { "id": "init-statistics", "verb": "call", "unless": "${QSTATS.ok}",
+      "args": { "op": "set", "target": "${GP0.value.h}", "member": "Statistics",
+                "value": { "$new": { "type": "PhoenixPoint.Common.Core.PhoenixStatistics" } } } },
 
     { "//": "Two waits, because they are two different facts. `phase` says the TacticalLevelController exists; `ready` is HasAnyTurnStarted, which is when the mission is actually driveable.",
       "id": "tactical", "verb": "wait", "args": { "phase": "tactical", "timeoutMs": "${loadTimeoutMs}", "everyFrames": 10 } },
@@ -102,6 +123,10 @@
     { "//": "NO lobby call here. A plan that dumped the player back to the menu on its own timeout would throw away a mission that may have loaded a second later, and `loadmap` leaves nothing behind that needs undoing - the level owns everything it built.",
       "id": "release-log", "verb": "release", "args": { "h": "${LOG.value.h}" } },
     { "id": "release-game-params", "verb": "release", "args": { "h": "${GP.value.h}" } },
+    { "id": "release-early-params", "verb": "release", "args": { "h": "${GP0.value.h}" } },
+    { "id": "release-queued-params", "verb": "release", "args": { "h": "${LP.value.h}" } },
+    { "id": "release-queued-binding", "verb": "release", "args": { "h": "${LB.value.h}" } },
+    { "id": "release-queued-result", "verb": "release", "args": { "h": "${LR.value.h}" } },
     { "id": "release-factions", "verb": "release", "args": { "h": "${FACS.value.h}" } }
   ],
 

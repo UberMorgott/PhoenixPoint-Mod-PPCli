@@ -35,7 +35,7 @@
       "args": { "op": "new", "type": "UnityEngine.Vector3", "args": [ "${centerX}", "${centerY}", "${centerZ}" ] } },
 
     { "id": "find-def", "verb": "find", "save": "DEF",
-      "args": { "guids": true, "query": "${defName}", "type": "PhoenixPoint.Tactical.Entities.TacActorDef" } },
+      "args": { "guids": true, "required": true, "exact": true, "query": "${defName}", "type": "PhoenixPoint.Tactical.Entities.TacActorDef" } },
 
     { "//PRELOAD": "MANDATORY, and the reason a squad used to spawn INVISIBLE. The `spawn` console command does the whole spawn INSIDE the loading callback (TacticalDeployZone.cs:424 -> onLoadingCompleted at :409-423): a def whose addressable assets are not resident yet produces a live, in-play, correctly-positioned actor with no model. Assets are per-DEF, so this only looked unnecessary when the def was already on the map.",
       "id": "assets-loader", "verb": "call", "save": "AL",
@@ -147,6 +147,13 @@
           { "id": "in-play", "verb": "wait",
             "args": { "timeoutMs": "${inPlayTimeoutMs}", "everyFrames": 2,
                       "call": { "op": "get", "target": "${ACTOR.value.h}", "member": "InPlay" } } },
+          { "//": "Mid-turn spawns need StartTurn() when the actor's faction is on turn, or abilities stay RequirementsNotMet until next turn (ISSUES.md 2026-10-19). type:TacticalActor + onError:continue skips non-TacticalActor spawns.",
+            "id": "during-own-turn", "verb": "call", "save": "OWNTURN", "onError": "continue",
+            "args": { "op": "get", "type": "PhoenixPoint.Tactical.Entities.TacticalActor", "target": "${ACTOR.value.h}", "member": "DuringOwnTurn" } },
+          { "id": "not-own-turn", "verb": "call", "save": "NOTOWN", "if": "${OWNTURN.ok}",
+            "args": { "op": "invoke", "type": "System.Object", "member": "Equals", "args": [ false, "${OWNTURN.value}" ] } },
+          { "id": "start-turn", "verb": "call", "if": "${OWNTURN.ok}", "unless": "${NOTOWN.value}",
+            "args": { "op": "invoke", "target": "${ACTOR.value.h}", "member": "StartTurn", "args": [] } },
           { "id": "achieved", "verb": "call", "save": "ACH",
             "args": { "op": "get", "target": "${ACTOR.value.h}", "member": "Pos" } },
           { "id": "achieved-distance", "verb": "call", "save": "DIST",
@@ -166,7 +173,7 @@
                       "args": [ "${DONE.value}", "${count}", 0.01 ] } }
         ] } },
 
-    { "//": "The housekeeping `spawn` does after its own spawn (TacticalDeployZone.cs:421-422), once for the whole squad rather than once per actor. StartTurn is deliberately NOT called - the command only does it when the new actor's faction is the level's CurrentFaction.",
+    { "//": "The housekeeping `spawn` does after its own spawn (TacticalDeployZone.cs:421-422), once for the whole squad rather than once per actor. StartTurn already ran per actor inside the loop when DuringOwnTurn was true.",
       "id": "situation-cache", "verb": "call", "save": "SC",
       "args": { "op": "get", "target": "@tac", "member": "SituationCache" } },
     { "id": "invalidate-cache", "verb": "call",

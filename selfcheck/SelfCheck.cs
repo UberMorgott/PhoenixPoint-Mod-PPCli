@@ -45,6 +45,37 @@ namespace Morgott.PPBridge
         public static implicit operator float(Scal s) { return s.v * 2f; }
     }
 
+    /// <summary>A 16-field struct (Matrix4x4 shape) to prove Brief emits $moreFields.</summary>
+    internal struct Mat16
+    {
+        public float m00, m01, m02, m03, m10, m11, m12, m13, m20, m21, m22, m23, m30, m31, m32, m33;
+        public Mat16(float v) { m00 = m01 = m02 = m03 = m10 = m11 = m12 = m13 = m20 = m21 = m22 = m23 = m30 = m31 = m32 = m33 = v; }
+    }
+
+    /// <summary>10 fields where the last 2 are skipped (null/false), so Brief must NOT emit $moreFields.</summary>
+    internal class SparseMore
+    {
+        public int a1 = 1, a2 = 2, a3 = 3, a4 = 4, a5 = 5, a6 = 6, a7 = 7, a8 = 8;
+        public string skippedNull = null;
+        public bool skippedFalse = false;
+    }
+
+    internal sealed class ThrowingCollection : System.Collections.ICollection
+    {
+        public int Count { get { throw new InvalidOperationException("count exploded"); } }
+        public object SyncRoot { get { return this; } }
+        public bool IsSynchronized { get { return false; } }
+        public void CopyTo(Array array, int index) { }
+        public System.Collections.IEnumerator GetEnumerator() { yield break; }
+    }
+
+    /// <summary>8 normal fields + a 9th collection whose Count throws, to prove per-field Brief isolation.</summary>
+    internal class EightPlusThrowing
+    {
+        public int a1 = 1, a2 = 2, a3 = 3, a4 = 4, a5 = 5, a6 = 6, a7 = 7, a8 = 8;
+        public ThrowingCollection bad = new ThrowingCollection();
+    }
+
     internal class Ov
     {
         // = 0 only to silence CS0649: this field is written by the binder, never by C# code here.
@@ -68,6 +99,14 @@ namespace Morgott.PPBridge
         public static string TakeOv(Ov o) { return o == null ? "null" : "ov"; }
         public static string TakeDef(FakeDef d) { return d.name; }
         public static string TakeSeason(Season s) { return s.ToString(); }
+        public static string Many() { return "0"; }
+        public static string Many(int a) { return "1"; }
+        public static string Many(int a, int b, int c) { return "3"; }
+        public static string Many(int a, int b, int c, int d) { return "4"; }
+        public static string Many(int a, int b, int c, int d, int e) { return "5"; }
+        public static string Many(int a, int b, int c, int d, int e, int f) { return "6"; }
+        public static string Many(int a, int b, int c, int d, int e, int f, int g) { return "7"; }
+        public static string Many(Season a, Season b) { return "2s"; }
         // Invariant on purpose: this machine's culture writes 2,5 and the assertion is about binding.
         public static string TakeV3(V3 v)
         {
@@ -438,6 +477,28 @@ namespace Morgott.PPBridge
             Check("envelope-enum",
                   R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeSeason','args':[{'$enum':'Summer'}]}").Contains("\"value\":\"Summer\""),
                   R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeSeason','args':[{'$enum':'Summer'}]}"));
+            Check("envelope-enum-canonical-typed",
+                  R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeSeason','args':[{'$enum':'Summer','type':'Morgott.PPBridge.Season'}]}").Contains("\"value\":\"Summer\""),
+                  R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeSeason','args':[{'$enum':'Summer','type':'Morgott.PPBridge.Season'}]}"));
+            Check("envelope-enum-type-value-form",
+                  R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeSeason','args':[{'$enum':'Morgott.PPBridge.Season','value':'Summer'}]}").Contains("\"value\":\"Summer\"") &&
+                  R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeSeason','args':[{'$enum':'Morgott.PPBridge.Season','value':0}]}").Contains("\"value\":\"Winter\""),
+                  R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeSeason','args':[{'$enum':'Morgott.PPBridge.Season','value':'Summer'}]}"));
+            Check("envelope-enum-type-value-bad-refused",
+                  R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeSeason','args':[{'$enum':'Morgott.PPBridge.Season','value':'Autumn'}]}").Contains("Winter"),
+                  R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeSeason','args':[{'$enum':'Morgott.PPBridge.Season','value':'Autumn'}]}"));
+            string manyErr = R("call", "{'op':'invoke','type':'" + OvType + "','member':'Many','args':['nope','nope']}");
+            int arityIdx = manyErr.IndexOf("arg 0 (Season)", StringComparison.Ordinal);
+            int wrongIdx = manyErr.IndexOf("takes ", StringComparison.Ordinal);
+            Check("overload-same-arity-before-wrong-arity", arityIdx >= 0 && (wrongIdx < 0 || arityIdx < wrongIdx), manyErr);
+            JObject matBrief = JObject.FromObject(Reflect.Brief(new Mat16(1f)));
+            Check("brief-more-fields-count", (int?)matBrief["$moreFields"] == 8 && matBrief.Count == 10, matBrief.ToString(Newtonsoft.Json.Formatting.None));
+            JObject sparseBrief = JObject.FromObject(Reflect.Brief(new SparseMore()));
+            Check("brief-skipped-fields-not-counted", sparseBrief["$moreFields"] == null, sparseBrief.ToString(Newtonsoft.Json.Formatting.None));
+            JObject throwBrief = JObject.FromObject(Reflect.Brief(new EightPlusThrowing()));
+            Check("brief-throwing-9th-field-isolated",
+                  (int?)throwBrief["a1"] == 1 && (int?)throwBrief["a8"] == 8 && throwBrief["bad"] == null && throwBrief["$moreFields"] == null,
+                  throwBrief.ToString(Newtonsoft.Json.Formatting.None));
             Check("enum-bare-string",
                   R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeSeason','args':['Winter']}").Contains("\"value\":\"Winter\""),
                   R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeSeason','args':['Winter']}"));
@@ -589,6 +650,48 @@ namespace Morgott.PPBridge
             Check("def-envelope-takes-a-name",
                   R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeDef','args':[{'$def':'other'}]}").Contains("\"value\":\"other\""),
                   R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeDef','args':[{'$def':'other'}]}"));
+
+            // --- find exact-first ordering, parsed-GUID matching (braced/bare/case, never substring), exact:true, required:true, and $def parsed-GUID fallback.
+            Func<System.Collections.IEnumerable> prevAllDefs = Protocol.AllDefs;
+            Protocol.AllDefs = () => new List<object>
+            {
+                new FakeDef { Guid = "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", name = "CopyOf_Exact_WeaponDef" },
+                new FakeDef { Guid = "{11223344-5566-7788-99aa-bbccddeeff00}", name = "Exact_WeaponDef" },
+                new FakeDef { Guid = "22222222-2222-2222-2222-222222222222", name = "Contains_11223344-5566-7788-99aa-bbccddeeff00_Def" }
+            };
+            JObject exactFirst = JObject.Parse(R("find", "{'query':'Exact_WeaponDef'}"));
+            Check("find-exact-before-copyof", (int)exactFirst["total"] == 2 && (string)exactFirst["defs"][0]["name"] == "Exact_WeaponDef" &&
+                  (string)exactFirst["defs"][1]["name"] == "CopyOf_Exact_WeaponDef", exactFirst.ToString(Newtonsoft.Json.Formatting.None));
+            JObject guidHit = JObject.Parse(R("find", "{'query':'11223344-5566-7788-99AA-BBCCDDEEFF00'}"));
+            JObject guidAll = JObject.Parse(R("find", "{'all':true,'query':'11223344-5566-7788-99AA-BBCCDDEEFF00'}"));
+            Check("find-parsed-guid-bare-and-case",
+                  (int)guidHit["total"] == 1 && (string)guidHit["defs"][0]["name"] == "Exact_WeaponDef" &&
+                  (int)guidAll["total"] == 1 && (string)guidAll["defs"][0]["name"] == "Exact_WeaponDef" &&
+                  R("find", "{'query':'{11223344-5566-7788-99AA-BBCCDDEEFF00}'}").Contains("\"name\":\"Exact_WeaponDef\"") &&
+                  R("find", "{'query':'{AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE}'}").Contains("\"name\":\"CopyOf_Exact_WeaponDef\""),
+                  guidHit.ToString(Newtonsoft.Json.Formatting.None));
+            JObject exactOnly = JObject.Parse(R("find", "{'query':'Exact_WeaponDef','exact':true}"));
+            JObject exactAll = JObject.Parse(R("find", "{'all':true,'query':'Exact_WeaponDef','exact':true}"));
+            Check("find-exact-flag",
+                  (int)exactOnly["total"] == 1 && (string)exactOnly["defs"][0]["name"] == "Exact_WeaponDef" &&
+                  (int)exactAll["total"] == 1 && (string)exactAll["defs"][0]["name"] == "Exact_WeaponDef" &&
+                  R("find", "{'query':'WeaponDef','exact':true,'required':true}").Contains("\"code\":\"notfound\"") &&
+                  R("find", "{'query':'Exact_WeaponDef','exact':'yes'}").Contains("\"code\":\"args\""),
+                  exactOnly.ToString(Newtonsoft.Json.Formatting.None));
+            Check("find-required-notfound",
+                  R("find", "{'query':'NoSuchDefEver','required':true}").Contains("\"code\":\"notfound\"") &&
+                  R("find", "{'query':'Exact_WeaponDef','required':true}").Contains("\"ok\":true") &&
+                  R("find", "{'query':'Exact_WeaponDef','required':'yes'}").Contains("\"code\":\"args\""),
+                  R("find", "{'query':'NoSuchDefEver','required':true}"));
+            Check("def-parsed-guid-fallback",
+                  R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeDef','args':[{'$def':'11223344-5566-7788-99AA-BBCCDDEEFF00'}]}").Contains("\"value\":\"Exact_WeaponDef\"") &&
+                  R("inspect", "{'h':'@def:11223344-5566-7788-99AA-BBCCDDEEFF00'}").Contains("\"ok\":true"),
+                  R("call", "{'op':'invoke','type':'" + OvType + "','member':'TakeDef','args':[{'$def':'11223344-5566-7788-99AA-BBCCDDEEFF00'}]}"));
+            Check("call-target-type-checked",
+                  R("call", "{'op':'get','type':'" + OvType + "','target':'@def:Exact_WeaponDef','member':'Field'}").Contains("\"code\":\"type\"") &&
+                  R("call", "{'op':'get','type':'Morgott.PPBridge.FakeDef','target':'@def:Exact_WeaponDef','member':'name'}").Contains("\"value\":\"Exact_WeaponDef\""),
+                  R("call", "{'op':'get','type':'" + OvType + "','target':'@def:Exact_WeaponDef','member':'Field'}"));
+            Protocol.AllDefs = prevAllDefs;
 
             // --- the value dump: FIELDS only, no handles, so two runs diff mechanically. EVERY field
             // appears - a silent omission makes "unchanged" and "not observed" identical in a diff.
@@ -1065,15 +1168,23 @@ namespace Morgott.PPBridge
             };
             string list = V("act", "{'list':{'actor':'Sophia_Kowalski_Assault_7','ability':2,'src':'PX_AssaultRifle_WeaponDef'}}");
             Check("act-list-parsed", seen != null && seen.Actor == "Sophia_Kowalski_Assault_7" && seen.AbilityIndex == 2 && seen.Ability == null &&
-                  seen.Src == "PX_AssaultRifle_WeaponDef" && seen.PageSize == ActTap.DefaultPageSize, "" + list);
+                  seen.Src == "PX_AssaultRifle_WeaponDef" && seen.PageSize == ActTap.DefaultListPageSize, "" + list);
             JObject lj = JObject.Parse(list);
             JArray rowsJ = (JArray)lj["abilities"];
-            Check("act-list-default-page", rowsJ.Count == 25 && (bool)lj["hasMore"] && (int)lj["total"] == 60, list.Substring(0, Math.Min(300, list.Length)));
+            Check("act-list-default-page", rowsJ.Count == 50 && (bool)lj["hasMore"] && (int)lj["total"] == 60, list.Substring(0, Math.Min(300, list.Length)));
             Check("act-list-row-frugal", rowsJ[0]["dis"] == null && (string)rowsJ[1]["dis"] == "NotEnoughActionPoints" && ((string)rowsJ[0]["def"]).EndsWith("~") &&
                   ((string)rowsJ[0]["def"]).Length == ActTap.NameClip + 1 && (double)lj["actor"]["pos"][0] == 11.5, rowsJ[0].ToString(Newtonsoft.Json.Formatting.None));
-            Check("budget-act-list-default", B(list) <= 4500, "bytes=" + B(list));
+            Check("budget-act-list-default", B(list) <= 9000, "bytes=" + B(list));
             string list100 = V("act", "{'list':{},'pageSize':100}");
             Check("budget-act-list-max-page", B(list100) <= 12000, "bytes=" + B(list100));
+            V("act", "{'list':{'ability':2,'targets':true}}");
+            Check("act-list-targets-default-25", seen != null && seen.Targets && seen.PageSize == ActTap.DefaultPageSize, "size=" + (seen == null ? -1 : seen.PageSize));
+            V("act", "{'list':{},'pageSize':12}");
+            Check("act-list-explicit-pagesize", seen != null && seen.PageSize == 12, "size=" + (seen == null ? -1 : seen.PageSize));
+            int squadSize = -1;
+            ActTap.SquadRun = (w, p, s) => { squadSize = s; return new { ok = true }; };
+            V("act", "{'squad':true}");
+            Check("act-squad-default-25", squadSize == ActTap.DefaultPageSize, "squadSize=" + squadSize);
 
             ActTap.EndTurnRun = () => new { ok = true, requested = true };
             FakeProbe probe = new FakeProbe();
@@ -1399,9 +1510,9 @@ namespace Morgott.PPBridge
             // +1: the settle frames' "owner drew again" check stops at the first matching control.
             Check("imgui-owner-walks-bounded", oc.Contains("\"fired\":true") && imOwnerCalls <= ui.Length + 2, imOwnerCalls + " owner walks " + oc);
             ImGuardChecks(ui);
-            // P1 owner bound at resolve: after it, "Stop" i=0 is drawn by ANOTHER type -> no fire.
+            // P1 owner bound at resolve: after it, "Stop" i=0 is drawn by ANOTHER type -> no fire, and diag:true reports want + seen.
             forced.Clear();
-            IPending po = (IPending)Protocol.Dispatch(new Job { Id = "t", Verb = "imgui", Args = JObject.Parse("{'press':{'label':'Stop','owner':'mods.bench.benchui','mode':'force'},'waitFrames':5}") });
+            IPending po = (IPending)Protocol.Dispatch(new Job { Id = "t", Verb = "imgui", Args = JObject.Parse("{'press':{'label':'Stop','owner':'mods.bench.benchui','mode':'force'},'waitFrames':5,'diag':true}") });
             string pos = null;
             for (int f = 0; f < 30 && pos == null; f++)
             {
@@ -1410,7 +1521,43 @@ namespace Morgott.PPBridge
                 if (d != null) { pos = Protocol.Compact(d); break; }
                 forced.AddRange(ImFrame(ui, null, null, f == 0 ? "Mods.Bench.BenchUI" : "Other.Panel"));
             }
+            JObject posJ = pos == null ? new JObject() : JObject.Parse(pos);
+            JArray seenArr = posJ["diag"]?["seen"] as JArray;
             Check("imgui-press-bound-to-owner", pos != null && pos.Contains("\"code\":\"notfired\"") && forced.Count == 0, pos + " " + string.Join(",", forced));
+            Check("imgui-force-notfired-diag", posJ["diag"] != null && (string)posJ["diag"]["want"]["label"] == "Stop" &&
+                  (string)posJ["diag"]["want"]["owner"] == "Mods.Bench.BenchUI" && (int)posJ["diag"]["want"]["i"] == 0 &&
+                  (int)posJ["diag"]["frames"] > 5 && seenArr != null && seenArr.Count > 0 && seenArr.Count <= ImGuiTap.MaxForceSeen &&
+                  (string)seenArr[0]["owner"] == "Other.Panel" && (string)seenArr[0]["ev"] == "Repaint" && (bool)seenArr[0]["enabled"] && (bool)seenArr[0]["idle"], pos);
+            // 17 same-label buttons targeting i:16: target index must never be crowded out of diag.seen.
+            string[] manyRows = Enumerable.Repeat("Row", 17).ToArray();
+            forced.Clear();
+            IPending p17 = (IPending)Protocol.Dispatch(new Job { Id = "t", Verb = "imgui", Args = JObject.Parse("{'press':{'label':'Row','index':16,'mode':'force'},'waitFrames':5,'diag':true}") });
+            string res17 = null;
+            for (int f = 0; f < 30 && res17 == null; f++)
+            {
+                imFrame++;
+                object d = p17.Tick(false);
+                if (d != null) { res17 = Protocol.Compact(d); break; }
+                forced.AddRange(ImFrame(manyRows, null, null, f == 0 ? "Mods.Bench.BenchUI" : "Other.Panel"));
+            }
+            JObject j17 = res17 == null ? new JObject() : JObject.Parse(res17);
+            JArray seen17 = j17["diag"]?["seen"] as JArray;
+            Check("imgui-force-diag-reserves-target-index",
+                  res17 != null && res17.Contains("\"code\":\"notfired\"") && forced.Count == 0 &&
+                  seen17 != null && seen17.Count == ImGuiTap.MaxForceSeen &&
+                  (int)seen17[seen17.Count - 1]["i"] == 16 && (string)seen17[seen17.Count - 1]["owner"] == "Other.Panel", res17);
+            // Ownerless control is refused at resolve so a press never arms unbound across panels.
+            forced.Clear();
+            IPending pno = (IPending)Protocol.Dispatch(new Job { Id = "t", Verb = "imgui", Args = JObject.Parse("{'press':{'label':'Stop'}}") });
+            string noOwn = null;
+            for (int f = 0; f < 10 && noOwn == null; f++)
+            {
+                imFrame++;
+                object d = pno.Tick(false);
+                if (d != null) { noOwn = Protocol.Compact(d); break; }
+                forced.AddRange(ImFrame(ui, null, null, null));
+            }
+            Check("imgui-press-ownerless-refused", noOwn != null && noOwn.Contains("\"code\":\"noowner\"") && noOwn.Contains("\"fired\":false") && forced.Count == 0 && !ImGuiTap.Active, noOwn);
             // P1 scene unload drops an armed press.
             forced.Clear();
             IPending ps = (IPending)Protocol.Dispatch(new Job { Id = "t", Verb = "imgui", Args = JObject.Parse("{'press':{'label':'Stop','mode':'force'}}") });

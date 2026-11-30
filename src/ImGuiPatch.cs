@@ -19,7 +19,7 @@ namespace Morgott.PPBridge
     {
         private const string Id = "com.morgott.PPBridge.imgui";
         private static Harmony harmony;
-        private static readonly Func<string> OwnerFn = Owner;
+        private static readonly Func<string> OwnerFn = Walk;
 
         internal static string Arm(bool on)
         {
@@ -346,63 +346,28 @@ namespace Morgott.PPBridge
             return c.image != null ? "#img:" + c.image.name : "";
         }
 
-        /// <summary>First stack frame outside Unity, Harmony and this bridge = the OnGUI that drew the
-        /// control. Nested/compiler types are walked up to the outermost declaring type; FULL name (namespace kept) so a press binds to exactly that type.</summary>
-        private static string Owner()
-        {
-            // COST CAP (Codex review P2): a stack walk per control per Repaint is up to 1000 walks a
-            // frame. Unity selects one GUILayout cache per OnGUI MonoBehaviour (and per GUI.Window)
-            // before calling it (GUILayoutUtility.Begin/SelectIDList -> current.topLevel), so that
-            // reference identifies "the same OnGUI call": walk once per (topLevel, frame, event),
-            // reuse for its other controls. Hard ceiling MaxWalks per frame, past it owner = null.
-            // Caveat: a MonoBehaviour with useGUILayout=false never calls Begin, so its controls may
-            // inherit the previous behaviour's cached owner.
-            int frame = Time.frameCount;
-            Event e = Event.current;
-            EventType ev = e == null ? EventType.Ignore : e.type;
-            object key = null;
-            try { key = TopLevel == null ? null : TopLevel(); } catch (Exception) { }
-            if (key != null && ReferenceEquals(key, cacheKey) && frame == cacheFrame && ev == cacheEv) return cacheOwner;
-            if (frame != walkFrame) { walkFrame = frame; walks = 0; }
-            if (++walks > MaxWalks) return null;
-            string owner = Walk();
-            cacheKey = key; cacheFrame = frame; cacheEv = ev; cacheOwner = owner;
-            return owner;
-        }
-
-        internal const int MaxWalks = 64;
-        private static object cacheKey;
-        private static int cacheFrame = -1, walkFrame = -1, walks;
-        private static EventType cacheEv;
-        private static string cacheOwner;
-        private static readonly Func<object> TopLevel = MakeTopLevel();
-
-        private static Func<object> MakeTopLevel()
-        {
-            try
-            {
-                MethodInfo g = AccessTools.PropertyGetter(typeof(GUILayoutUtility), "topLevel");
-                return g == null ? null : (Func<object>)Delegate.CreateDelegate(typeof(Func<object>), g);
-            }
-            catch (Exception) { return null; }
-        }
-
+        /// <summary>Owner of the current IMGUI control: prefers the MonoBehaviour.OnGUI frame (outermost
+        /// declaring type if nested) so helper classes drawn inside OnGUI share one owner between list and
+        /// press; falls back to the first frame outside Unity, Harmony, System and this bridge.</summary>
         private static string Walk()
         {
             StackFrame[] frames = new StackTrace(2, false).GetFrames();
             if (frames == null) return null;
+            string fallback = null;
             foreach (StackFrame f in frames)
             {
                 MethodBase m = f.GetMethod();
-                Type ty = m == null ? null : m.DeclaringType;
-                if (ty == null) continue;
+                Type rawTy = m == null ? null : m.DeclaringType;
+                if (rawTy == null) continue;
+                Type ty = rawTy;
                 while (ty.DeclaringType != null) ty = ty.DeclaringType;
                 string ns = ty.Namespace ?? "";
                 if (ns.StartsWith("UnityEngine", StringComparison.Ordinal) || ns.StartsWith("HarmonyLib", StringComparison.Ordinal)
                     || ns == "Morgott.PPBridge" || ns.StartsWith("System", StringComparison.Ordinal)) continue;
-                return ty.FullName;
+                if (typeof(MonoBehaviour).IsAssignableFrom(rawTy) && m.Name == "OnGUI") return ty.FullName;
+                if (fallback == null) fallback = ty.FullName;
             }
-            return null;
+            return fallback;
         }
     }
 }

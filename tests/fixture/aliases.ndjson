@@ -4,3 +4,4 @@
 {"a":["autopsy"],"f":"research","n":"PX_Alien_Autopsy_ResearchDef"}
 {"a":["ghost"],"f":"actor","n":"Not_In_The_Catalog_TacCharacterDef"}
 {"a":["Swarmer_TacCharacterDef"],"f":"actor","n":"Crabman_Berserker_TacCharacterDef"}
+{"a":["demo"],"f":"actor","n":"Demo_TacCharacterDef"}

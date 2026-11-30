@@ -60,7 +60,7 @@ PPCLI directory against a **running** game. Do not dig the decompile first. Dept
 
 `defName`, `itemName` and `researchId` are resolved LOCALLY before the plan is sent:
 exact def name (or research id) → exact alias → unique substring → **refuse with candidates**.
-Ambiguous never guesses. So `"defName":"crabman"` is enough.
+Ambiguous never guesses. So `"defName":"crabman"` is enough. For actor/item/weapon vars, bare/braced def GUIDs pass straight through, and a full `*Def` name missing from a stale catalog warns and passes through so the live game resolves or refuses it.
 
 | Intent | Command |
 |---|---|
@@ -155,7 +155,7 @@ geoscape note under the table.
 |---|---|
 | launch ANY map as a playable mission | `.\ppcli.ps1 plan .\plans\start-mission.json '{"scene":"ALN_PLT_Nest_48x48_A","seed":12345}'` |
 | start a real campaign (geoscape) | `.\ppcli.ps1 plan .\plans\start-campaign.json '{"difficultyIndex":1}'` |
-| build a mission: my map, my roster, my enemies | `.\ppcli.ps1 plan .\plans\build-mission.json '{"scene":"ALN_PLT_Nest_48x48_A","playerCount":2,"playerCharacterDefName":"PX_Assault1_Base_TacCharacterDef"}'` |
+| build a mission: my map, my roster, my enemies | `.\ppcli.ps1 plan .\plans\build-mission.json '{"scene":"ALN_PLT_Nest_48x48_A","playerCount":2,"playerCharacterDefName":"PX_Assault1_CharacterTemplateDef"}'` |
 | the same, with NO player squad at all | `.\ppcli.ps1 plan .\plans\build-mission.json '{"scene":"ALN_PLT_Nest_48x48_A","playerCount":0}'` |
 | fire a named geoscape event on demand | `.\ppcli.ps1 plan .\plans\fire-event.json '{"eventId":"PROG_PU1"}'` |
 
@@ -221,7 +221,7 @@ not a mission: `start-campaign.json` gets there from the main menu.
 | complete a research (geoscape) | `.\ppcli.ps1 plan .\plans\unlock-research.json '{"researchId":"fishman research"}'` |
 
 Every plan takes the vars listed in its own file's `vars` block; the ones above are the ones worth
-naming. Distance is a search constraint — the plan reports what it ACHIEVED, per actor.
+naming. Distance is a search constraint — the plan reports what it ACHIEVED, per actor. `spawn-at-coordinate` (and `spawn-squad` / `situation`) call `StartTurn()` automatically when the spawned actor's faction is on turn (`DuringOwnTurn`), so mid-turn friendly spawns can act immediately.
 
 ### Getting a handle — how to name an actor without touching the UI
 
@@ -339,7 +339,7 @@ co-op geoscape in ~2.5 min from cold.
 | join through the VPS relay (Multiplayer2 `tools\vps-relay.ps1 -Action start -Clients N` first; clientN → its own tunnel port, refused if a tunnel is down) | `.\tools\coop.ps1 campaign -Peers 3 -Relay` |
 | join explicit addresses (one = every client, else one per client, client1 first) | `.\tools\coop.ps1 lobby -JoinAddress 127.0.0.1:34242,127.0.0.1:34243` |
 | send the squad on a scavenging mission and wait until BOTH are in tactical | `.\tools\coop.ps1 battle` |
-| the same by hand (HOST only; the mod carries the client) | `.\ppcli.ps1 plan .\plans\launch-scavenge.json '{"siteIndex":0}' -PPRoot D:\PP-Instance2` |
+| the same by hand (HOST only; needs Festering Skies land paths — refuses if `_landConnectedSites` is null; the mod carries the client) | `.\ppcli.ps1 plan .\plans\launch-scavenge.json '{"siteIndex":0}' -PPRoot D:\PP-Instance2` |
 | crash ONE side (reconnect / drop-in test) | `.\tools\coop.ps1 kill -Side client` |
 | cold launch that side back to the main menu | `.\tools\coop.ps1 relaunch -Side client` |
 | let it rejoin the running session (waits for the settled main menu first: phase menu + HomeScreen Playing + MultiplayerUI + mod menu button, 3 polls in a row; `-MenuReadySeconds`, default 120) | `.\tools\coop.ps1 reconnect -Side client` |

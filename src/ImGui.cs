@@ -123,10 +123,15 @@ namespace Morgott.PPBridge
             internal int I;
             /// <summary>true = "post" mode: observe real MouseDown/MouseUp, never force.</summary>
             internal bool Post;
+            /// <summary>true = record up to MaxForceSeen non-firing observations of matching label for diag.</summary>
+            internal bool Diag;
             /// <summary>FULL type name of the OnGUI that drew the resolved control, re-checked at fire
             /// time: if the UI reordered and (label, i) now belongs to another owner, it does not fire.</summary>
             internal string Owner;
         }
+
+        internal const int MaxForceSeen = 16;
+        private static readonly List<JObject> forceSeen = new List<JObject>();
 
         private static bool recording;
         private static List<Ctl> cur = new List<Ctl>();
@@ -310,20 +315,54 @@ namespace Morgott.PPBridge
                 }
                 return false;
             }
-            if (t != null && enabled && SafePass(ev, idle) && n == t.I && string.Equals(label, t.Label, StringComparison.Ordinal)
-                && (t.Owner == null || string.Equals(t.Owner, SafeOwner(owner), StringComparison.Ordinal)))
+            if (t != null && string.Equals(label, t.Label, StringComparison.Ordinal))
             {
-                target = null;
-                fired = true; firedEv = ev; firedFrame = frame;
-                // The body runs right after this returns: arm the layout-tolerant rest of THIS pass.
-                errs.Clear(); repaired = unrepaired = 0; capped = false; repairKinds.Clear(); alive = false;
-                settling = true; settleOwner = t.Owner;
-                gKey = null;
-                try { gKey = PassKey == null ? null : PassKey(); } catch (Exception) { }
-                gFrame = frame; gEv = ev; GuardArmed = true;
-                RefreshActive();
-                return true;
+                string seenOwner = null;
+                bool ownerRead = false;
+                if (enabled && SafePass(ev, idle) && n == t.I)
+                {
+                    seenOwner = SafeOwner(owner);
+                    ownerRead = true;
+                    if (t.Owner != null && string.Equals(t.Owner, seenOwner, StringComparison.Ordinal))
+                    {
+                        target = null;
+                        fired = true; firedEv = ev; firedFrame = frame;
+                        // The body runs right after this returns: arm the layout-tolerant rest of THIS pass.
+                        errs.Clear(); repaired = unrepaired = 0; capped = false; repairKinds.Clear(); alive = false;
+                        settling = true; settleOwner = t.Owner;
+                        gKey = null;
+                        try { gKey = PassKey == null ? null : PassKey(); } catch (Exception) { }
+                        gFrame = frame; gEv = ev; GuardArmed = true;
+                        RefreshActive();
+                        return true;
+                    }
+                }
+                if (t.Diag)
+                {
+                    bool replaceLast = forceSeen.Count >= MaxForceSeen && n == t.I && !HasSeenIndex(t.I);
+                    if (forceSeen.Count < MaxForceSeen || replaceLast)
+                    {
+                        if (!ownerRead) seenOwner = SafeOwner(owner);
+                        JObject entry = new JObject
+                        {
+                            ["ev"] = ev,
+                            ["owner"] = seenOwner == null ? (JToken)JValue.CreateNull() : seenOwner,
+                            ["i"] = n,
+                            ["enabled"] = enabled,
+                            ["idle"] = idle
+                        };
+                        if (replaceLast) forceSeen[forceSeen.Count - 1] = entry;
+                        else forceSeen.Add(entry);
+                    }
+                }
             }
+            return false;
+        }
+
+        private static bool HasSeenIndex(int index)
+        {
+            for (int k = 0; k < forceSeen.Count; k++)
+                if ((int)forceSeen[k]["i"] == index) return true;
             return false;
         }
 
@@ -472,6 +511,7 @@ namespace Morgott.PPBridge
             cur = new List<Ctl>(); last = new List<Ctl>();
             curFrame = lastFrame = countFrame = int.MinValue;
             counts.Clear();
+            forceSeen.Clear();
             ClearPost();
             ClearSettle();
             RefreshActive();
@@ -649,6 +689,8 @@ namespace Morgott.PPBridge
                 }
                 Ctl pick = cand[0];
                 if (!pick.Enabled) return End(new JObject { ["ok"] = false, ["code"] = "disabled", ["error"] = "the control is drawn disabled (GUI.enabled=false) - a real click would not register either", ["fired"] = false, ["row"] = Row(pick) });
+                if (string.IsNullOrEmpty(pick.Owner))
+                    return End(new JObject { ["ok"] = false, ["code"] = "noowner", ["error"] = "could not determine the IMGUI owner of '" + Echo(label) + "' - refusing to arm an unbound press", ["fired"] = false, ["row"] = Row(pick) });
                 fired = false;
                 if (PostMode)
                 {
@@ -672,7 +714,8 @@ namespace Morgott.PPBridge
                     if (perr != null) return End(Fail("nohwnd", "PostMessage failed: " + perr, "down"));
                     return null;
                 }
-                target = new Target { Label = pick.Label, I = pick.I, Owner = pick.Owner };
+                forceSeen.Clear();
+                target = new Target { Label = pick.Label, I = pick.I, Owner = pick.Owner, Diag = Diag };
                 armedAt = now;
                 RefreshActive();
                 return null;
@@ -731,7 +774,25 @@ namespace Morgott.PPBridge
                     return End(r);
                 }
                 if (now - armedAt > wait)
-                    return End(new { ok = false, code = "notfired", error = "armed, but the control was not drawn again within " + wait + " frames", fired = false });
+                {
+                    JObject nf = new JObject
+                    {
+                        ["ok"] = false,
+                        ["code"] = "notfired",
+                        ["error"] = "armed, but the control was not drawn again within " + wait + " frames",
+                        ["fired"] = false
+                    };
+                    if (Diag && target != null)
+                    {
+                        nf["diag"] = new JObject
+                        {
+                            ["want"] = new JObject { ["label"] = target.Label, ["owner"] = target.Owner, ["i"] = target.I },
+                            ["frames"] = Math.Max(0, now - armedAt),
+                            ["seen"] = new JArray(forceSeen.ToArray())
+                        };
+                    }
+                    return End(nf);
+                }
                 return null;
             }
         }

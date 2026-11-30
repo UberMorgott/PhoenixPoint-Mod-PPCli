@@ -425,12 +425,23 @@ namespace Morgott.PPBridge
                 return false;
             }
 
+            Guid qg;
+            bool hasQg = TryParseGuid(key, out qg);
             List<object> hits = new List<object>();
             foreach (object d in Protocol.AllDefs())
             {
                 if (d == null) continue;
                 string name, guid;
                 if (!DefIdentity(d, d.GetType(), out name, out guid)) continue;
+                if (hasQg)
+                {
+                    Guid dg;
+                    if (TryParseGuid(guid, out dg) && dg == qg)
+                    {
+                        def = d;
+                        return true;
+                    }
+                }
                 if (!string.Equals(name, key, StringComparison.OrdinalIgnoreCase)) continue;
                 hits.Add(d);
                 if (hits.Count > 4) break;
@@ -661,7 +672,8 @@ namespace Morgott.PPBridge
                     return Bad("overload", "no overload matches sig [" + string.Join(", ", want) + "]");
             }
 
-            List<string> why = new List<string>();
+            List<string> whyArity = new List<string>();
+            List<string> whyWrongArity = new List<string>();
             List<MethodBase> best = new List<MethodBase>();
             object[] bestArgs = null;
             int bestScore = int.MaxValue;
@@ -669,7 +681,7 @@ namespace Morgott.PPBridge
             foreach (MethodBase m in candidates)
             {
                 ParameterInfo[] ps = m.GetParameters();
-                if (ps.Length != count) { why.Add(Sig(m) + " takes " + ps.Length + " args, " + count + " given"); continue; }
+                if (ps.Length != count) { whyWrongArity.Add(Sig(m) + " takes " + ps.Length + " args, " + count + " given"); continue; }
 
                 object[] vals = new object[count];
                 int total = 0;
@@ -695,15 +707,18 @@ namespace Morgott.PPBridge
                     vals[i] = v;
                     total += s;
                 }
-                if (refusal != null) { why.Add(refusal); continue; }
+                if (refusal != null) { whyArity.Add(refusal); continue; }
 
                 if (total < bestScore) { bestScore = total; best.Clear(); best.Add(m); bestArgs = vals; }
                 else if (total == bestScore) best.Add(m);
             }
 
             if (best.Count == 0)
+            {
+                whyArity.AddRange(whyWrongArity);
                 return Bad("overload", "nothing binds" + (member == null ? "" : " for '" + member + "'") + ": " +
-                                       string.Join("; ", why.Take(6).ToArray()));
+                                       string.Join("; ", whyArity.Take(6).ToArray()));
+            }
             // An override and the base declaration it overrides reach here as two candidates with
             // the SAME signature and the same score, so neither a better argument nor `sig` can
             // separate them - `Wallet.ToString()` vs `Object.ToString()` is the one that surfaced
@@ -983,12 +998,19 @@ namespace Morgott.PPBridge
                 case "$enum":
                 {
                     Type t = target;
+                    JToken raw = payload;
                     string named = (string)env["type"];
+                    if (env["value"] != null && env["type"] == null)
+                    {
+                        if (payload.Type != JTokenType.String) { error = "$enum type name must be a string"; return false; }
+                        named = (string)payload;
+                        raw = env["value"];
+                    }
                     if (!string.IsNullOrEmpty(named)) { t = ResolveType(named, (string)env["assembly"], out error); if (t == null) return false; }
                     if (!t.IsEnum) { error = t.Name + " is not an enum"; return false; }
-                    if (!(payload.Type == JTokenType.String
-                              ? BindEnum((string)payload, t, out value, out score, out error)
-                              : BindNumber(payload, t, out value, out score, out error))) return false;
+                    if (!(raw.Type == JTokenType.String
+                              ? BindEnum((string)raw, t, out value, out score, out error)
+                              : BindNumber(raw, t, out value, out score, out error))) return false;
                     if (t != target && !target.IsInstanceOfType(value)) { error = t.Name + " does not bind to " + target.Name; return false; }
                     return true;
                 }
@@ -1273,19 +1295,27 @@ namespace Morgott.PPBridge
             if (depth >= 2 || count != null) return dto;
             int max = depth == 0 ? BriefFields : 4;
             int n = 0;
+            int omitted = 0;
             foreach (FieldInfo f in t.GetFields(BindingFlags.Public | BindingFlags.Instance))
             {
-                if (n >= max) break;
-                object fv;
-                try { fv = f.GetValue(v); } catch (Exception) { continue; }
-                if (fv == null || (fv is bool && !(bool)fv)) continue;
-                if (depth == 1 && !IsBriefScalar(fv)) continue;
-                object b = Brief(fv, depth + 1);
-                Dictionary<string, object> bd = b as Dictionary<string, object>;
-                if (bd != null && bd.Count == 1 && bd.ContainsKey("type")) continue;   // says nothing
-                dto[f.Name] = b;
-                n++;
+                try
+                {
+                    object fv = f.GetValue(v);
+                    if (fv == null || (fv is bool && !(bool)fv)) continue;
+                    if (depth == 1 && !IsBriefScalar(fv)) continue;
+                    object b = Brief(fv, depth + 1);
+                    Dictionary<string, object> bd = b as Dictionary<string, object>;
+                    if (bd != null && bd.Count == 1 && bd.ContainsKey("type")) continue;   // says nothing
+                    if (n < max)
+                    {
+                        dto[f.Name] = b;
+                        n++;
+                    }
+                    else omitted++;
+                }
+                catch (Exception) { continue; }
             }
+            if (omitted > 0) dto["$moreFields"] = omitted;
             return dto;
         }
 
@@ -1832,10 +1862,31 @@ namespace Morgott.PPBridge
             return true;
         }
 
-        private static bool DefMatches(string name, string guid, string query)
+        private static bool TryParseGuid(string s, out Guid g)
         {
-            return (guid != null && string.Equals(guid, query, StringComparison.OrdinalIgnoreCase)) ||
-                   (name != null && name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0);
+            if (string.IsNullOrEmpty(s)) { g = Guid.Empty; return false; }
+            return Guid.TryParse(s, out g);
+        }
+
+        private static bool GuidMatches(string guid, string query, bool hasQueryGuid, Guid queryGuid)
+        {
+            if (guid == null) return false;
+            if (hasQueryGuid)
+            {
+                Guid dg;
+                return TryParseGuid(guid, out dg) && dg == queryGuid;
+            }
+            return string.Equals(guid, query, StringComparison.OrdinalIgnoreCase);
+        }
+
+        private static bool DefMatches(string name, string guid, string query, bool hasQueryGuid, Guid queryGuid, bool exactOnly = false)
+        {
+            if (hasQueryGuid) return GuidMatches(guid, query, true, queryGuid);
+            if (GuidMatches(guid, query, false, queryGuid)) return true;
+            if (name == null) return false;
+            return exactOnly
+                ? string.Equals(name, query, StringComparison.OrdinalIgnoreCase)
+                : name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0;
         }
 
         private static object Find(JObject a)
@@ -1848,6 +1899,20 @@ namespace Morgott.PPBridge
             // of the whole def repository.
             JToken allTok = a["all"];
             bool all = allTok != null && allTok.Type == JTokenType.Boolean && (bool)allTok;
+            bool required = false;
+            JToken reqTok = a["required"];
+            if (reqTok != null && reqTok.Type != JTokenType.Null)
+            {
+                if (reqTok.Type != JTokenType.Boolean) return Bad("args", "required must be true or false");
+                required = (bool)reqTok;
+            }
+            bool exactOnly = false;
+            JToken exactTok = a["exact"];
+            if (exactTok != null && exactTok.Type != JTokenType.Null)
+            {
+                if (exactTok.Type != JTokenType.Boolean) return Bad("args", "exact must be true or false");
+                exactOnly = (bool)exactTok;
+            }
             if (!all && string.IsNullOrEmpty(query))
                 return Bad("args", "find needs {query} (a def name substring or an exact guid); " +
                                    "pass {\"all\":true,\"page\":0,\"pageSize\":200} to enumerate the repository page by page");
@@ -1862,16 +1927,19 @@ namespace Morgott.PPBridge
                 if (want == null) return Bad("type", error);
             }
 
-            if (all) return FindAll(a, want, query);
+            if (all) return FindAll(a, want, query, required, exactOnly);
 
             int page, size;
             object refusal = PageArgs(a, DefaultFindPage, MaxFindResults, out page, out size);
             if (refusal != null) return refusal;
             bool guids = Flag(a, "guids");
 
-            // Repository order, NOT sorted: plans read defs[0], and which def is first must not move
-            // under them. Paged instead of cut at 100 - `total` says how many matched.
-            List<object[]> hits = new List<object[]>();
+            // Exact name / guid matches first, then substring matches, each in repository order so
+            // plans reading defs[0] always land on the exact def rather than CopyOf_<name>.
+            Guid queryGuid;
+            bool hasQueryGuid = TryParseGuid(query, out queryGuid);
+            List<object[]> exact = new List<object[]>();
+            List<object[]> sub = new List<object[]>();
             foreach (object def in Protocol.AllDefs())
             {
                 if (def == null) continue;
@@ -1880,9 +1948,15 @@ namespace Morgott.PPBridge
 
                 string name, guid;
                 if (!DefIdentity(def, dt, out name, out guid)) continue;
-                if (!DefMatches(name, guid, query)) continue;
-                hits.Add(new object[] { name, guid, dt.Name });
+                bool guidHit = GuidMatches(guid, query, hasQueryGuid, queryGuid);
+                bool exactName = !hasQueryGuid && name != null && string.Equals(name, query, StringComparison.OrdinalIgnoreCase);
+                if (guidHit || exactName) exact.Add(new object[] { name, guid, dt.Name });
+                else if (!exactOnly && !hasQueryGuid && name != null && name.IndexOf(query, StringComparison.OrdinalIgnoreCase) >= 0)
+                    sub.Add(new object[] { name, guid, dt.Name });
             }
+            exact.AddRange(sub);
+            List<object[]> hits = exact;
+            if (required && hits.Count == 0) return Bad("notfound", "no def matching '" + query + "'");
             List<object[]> shown = Slice(hits, page, size);
             return new Dictionary<string, object>
             {
@@ -1917,13 +1991,15 @@ namespace Morgott.PPBridge
         /// default 200 rows a page projects to roughly 30 KB, and an oversized page is refused by
         /// name rather than truncated into a lie.
         /// </summary>
-        private static object FindAll(JObject a, Type want, string query)
+        private static object FindAll(JObject a, Type want, string query, bool required, bool exactOnly)
         {
             int page, size;
             object refusal = PageArgs(a, DefaultFindAllPage, MaxPageSize, out page, out size);
             if (refusal != null) return refusal;
             bool guids = Flag(a, "guids");
 
+            Guid queryGuid;
+            bool hasQueryGuid = TryParseGuid(query, out queryGuid);
             List<string[]> rows = new List<string[]>();
             foreach (object def in Protocol.AllDefs())
             {
@@ -1933,9 +2009,11 @@ namespace Morgott.PPBridge
 
                 string name, guid;
                 if (!DefIdentity(def, dt, out name, out guid)) continue;
-                if (!string.IsNullOrEmpty(query) && !DefMatches(name, guid, query)) continue;
+                if (!string.IsNullOrEmpty(query) && !DefMatches(name, guid, query, hasQueryGuid, queryGuid, exactOnly)) continue;
                 rows.Add(new[] { name ?? "", guid ?? "", dt.Name });
             }
+            if (required && rows.Count == 0)
+                return Bad("notfound", string.IsNullOrEmpty(query) ? "no matching def" : "no def matching '" + query + "'");
 
             rows.Sort(delegate(string[] x, string[] y)
             {

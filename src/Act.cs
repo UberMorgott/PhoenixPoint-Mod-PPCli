@@ -49,7 +49,7 @@ namespace Morgott.PPBridge
     /// argument checking, the single-flight gate, timeout/cancel and every reply's byte budget run
     /// offline in the self-check.
     ///
-    /// Contract (token-frugal: defaults 25 rows, no echo of the request, absent = default):
+    /// Contract (token-frugal: defaults 50 abilities / 25 targets|squad, no echo of the request, absent = default):
     ///   act {list:{actor?,ability?,src?,targets?,all?}, page?, pageSize?}
     ///       -> {ok, actor:{n,f,ap,apMax,wp,hp,pos}, turn, total, abilities:[{i,def,t,src?,dis?,tk,ap?}], hasMore?}
     ///          targets:true needs `ability` (ONE ability's targets, capped) -> {..., targets:[{a}|{p}], capped?}
@@ -64,6 +64,7 @@ namespace Morgott.PPBridge
     internal static class ActTap
     {
         internal const int DefaultPageSize = 25;
+        internal const int DefaultListPageSize = 50;
         internal const int MaxPageSize = 100;
         internal const int DefaultWaitMs = 20000;
         internal const int MaxWaitMs = 120000;
@@ -108,9 +109,11 @@ namespace Morgott.PPBridge
                 return Bad("args", "act takes exactly one of {list:{actor?,ability?,src?,targets?,all?}}, {squad:true|\"all\"}, " +
                                    "{use:{actor?,ability,src?,target?}, waitMs?} or {endTurn:true}");
 
-            int page, size = DefaultPageSize, wait = DefaultWaitMs;
+            bool listTargets = list != null && list["targets"] != null && list["targets"].Type == JTokenType.Boolean && (bool)list["targets"];
+            int defaultSize = list != null && !listTargets ? DefaultListPageSize : DefaultPageSize;
+            int page, size = defaultSize, wait = DefaultWaitMs;
             string err = Protocol.IntArg(a, "page", 0, out page)
-                         ?? Protocol.IntArg(a, "pageSize", DefaultPageSize, out size)
+                         ?? Protocol.IntArg(a, "pageSize", defaultSize, out size)
                          ?? Protocol.IntArg(a, "waitMs", DefaultWaitMs, out wait);
             if (err == null && page < 0) err = "page must be >= 0";
             if (err == null && (size < 1 || size > MaxPageSize)) err = "pageSize must be 1.." + MaxPageSize;

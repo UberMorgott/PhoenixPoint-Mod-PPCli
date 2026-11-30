@@ -1,6 +1,7 @@
 {"f":"actor","n":"Crabman_Gunner_TacCharacterDef","t":"TacCharacterDef"}
 {"f":"actor","n":"Crabman_Berserker_TacCharacterDef","t":"TacCharacterDef"}
 {"f":"actor","n":"Swarmer_TacCharacterDef","t":"TacCharacterDef"}
+{"f":"actor","n":"CopyOf_Demo_TacCharacterDef","t":"TacCharacterDef"}
 {"f":"item","n":"PX_AssaultRifle_WeaponDef","t":"WeaponDef"}
 {"f":"item","n":"PX_AssaultRifle_AmmoClip_ItemDef","t":"ItemDef"}
 {"f":"research","n":"PX_Alien_Autopsy_ResearchDef","t":"ResearchDef","id":"PX_Alien_Autopsy"}
